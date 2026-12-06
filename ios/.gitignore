@@ -1,0 +1,5 @@
+Frameworks/
+Generated/
+*.xcodeproj/
+build/
+DerivedData/

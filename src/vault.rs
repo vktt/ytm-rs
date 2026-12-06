@@ -260,12 +260,17 @@ pub fn get(name: &str, data_dir: &Path) -> Option<Vec<u8>> {
     })
 }
 
+/// Delete a secret, reporting errors returned by the platform backend.
+pub fn try_delete(name: &str, data_dir: &Path) -> anyhow::Result<()> {
+    backend::delete(&key(name, data_dir), data_dir)
+}
+
 pub fn set(name: &str, data_dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
     backend::set(&key(name, data_dir), data_dir, secret)
 }
 
 pub fn delete(name: &str, data_dir: &Path) {
-    if let Err(e) = backend::delete(&key(name, data_dir), data_dir) {
+    if let Err(e) = try_delete(name, data_dir) {
         log::warn!("couldn't delete {name} from the credential store: {e:#}");
     }
 }

@@ -172,6 +172,14 @@ impl Session {
         Self::forget_plain(data_dir);
     }
 
+    /// Delete the saved session, reporting errors returned by the platform backend.
+    #[cfg(not(feature = "desktop"))]
+    pub fn try_remove(data_dir: &Path) -> anyhow::Result<()> {
+        crate::vault::try_delete(VAULT, data_dir)?;
+        Self::forget_plain(data_dir);
+        Ok(())
+    }
+
     /// Remove the plain-text copies older versions kept.
     fn forget_plain(data_dir: &Path) {
         let _ = std::fs::remove_file(data_dir.join(FILE));
@@ -623,6 +631,9 @@ mod tests {
         assert_eq!(Session::load(&dir).unwrap().cookie, s.cookie);
         assert!(!dir.join(FILE).exists());
 
+        #[cfg(not(feature = "desktop"))]
+        Session::try_remove(&dir).unwrap();
+        #[cfg(feature = "desktop")]
         Session::remove(&dir);
         assert!(Session::load(&dir).is_none());
         assert!(crate::vault::get(VAULT, &dir).is_none());

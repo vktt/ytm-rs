@@ -139,6 +139,18 @@ impl Api {
         self.epoch.fetch_add(1, Relaxed);
     }
 
+    /// Sign out only after the platform backend reports the saved session deleted.
+    #[cfg(not(feature = "desktop"))]
+    pub fn try_sign_out(&self) -> anyhow::Result<()> {
+        let mut slot = self.account.write().unwrap();
+        if let Some(dir) = self.file.parent() {
+            Session::try_remove(dir)?;
+        }
+        *slot = None;
+        self.epoch.fetch_add(1, Relaxed);
+        Ok(())
+    }
+
     /// Whether a signed-in request came back signed out since the last call: Google
     /// may have revoked the session.
     pub fn take_signed_out(&self) -> bool {
