@@ -1,0 +1,57 @@
+import SwiftUI
+
+struct RootTabView: View {
+    @Environment(PlayerManager.self) private var player
+    @State private var showPlayer = false
+    var body: some View {
+        TabView {
+            NavigationStack { HomeView() }.miniPlayer { showPlayer = true }.tabItem { Label("Home", systemImage: "house") }
+            NavigationStack { ExploreView() }.miniPlayer { showPlayer = true }.tabItem { Label("Explore", systemImage: "safari") }
+            NavigationStack { SearchView() }.miniPlayer { showPlayer = true }.tabItem { Label("Search", systemImage: "magnifyingglass") }
+            NavigationStack { LibraryView() }.miniPlayer { showPlayer = true }.tabItem { Label("Library", systemImage: "books.vertical") }
+        }
+        .fullScreenCover(isPresented: $showPlayer) { NowPlayingView() }
+        .alert("Playback Error", isPresented: Binding(get: { player.errorMessage != nil }, set: { if !$0 { player.errorMessage = nil } })) {
+            Button("OK", role: .cancel) { player.errorMessage = nil }
+        } message: { Text(player.errorMessage ?? "") }
+    }
+}
+
+private struct MiniPlayerInset: ViewModifier {
+    @Environment(PlayerManager.self) private var player
+    let open: () -> Void
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if let track = player.currentTrack { MiniPlayerBar(track: track, open: open) }
+        }
+    }
+}
+
+private extension View {
+    func miniPlayer(open: @escaping () -> Void) -> some View { modifier(MiniPlayerInset(open: open)) }
+}
+
+struct MiniPlayerBar: View {
+    let track: FfiTrack
+    let open: () -> Void
+    @Environment(PlayerManager.self) private var player
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: open) {
+                HStack(spacing: 10) {
+                    ArtworkImage(url: track.artworkURL, size: 44)
+                    VStack(alignment: .leading) {
+                        Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(track.artistText).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            Button { player.togglePlayback() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            Button { player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("Next")
+        }
+        .padding(.horizontal).padding(.vertical, 8)
+        .background(.regularMaterial)
+    }
+}

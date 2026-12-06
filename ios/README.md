@@ -1,4 +1,21 @@
-# Rust bridge
+# iOS app
+
+From the repository root, build the Rust bridge and generate the Xcode project:
+
+```sh
+./ios/build-rust.sh
+cd ios
+xcodegen generate
+```
+
+Open `ios/YTMusic.xcodeproj` in Xcode. For an iPhone, select your device and an Apple
+Developer team in Signing & Capabilities, then press Run. Optionally copy
+`ios/Config/Local.xcconfig.example` to `ios/Config/Signing.xcconfig` and set your
+`DEVELOPMENT_TEAM`. No team is required for unsigned builds. A device may require a
+unique bundle identifier and a valid provisioning profile.
+The bundled simulator slice is arm64 only, so simulator builds require an Apple silicon Mac.
+
+## Rust bridge
 
 Run `./ios/build-rust.sh` from the repository root (or pass `--release`). The script
 requires Xcode, the `aarch64-apple-ios` and `aarch64-apple-ios-sim` Rust targets,
@@ -6,8 +23,8 @@ and libclang for QuickJS's generated iOS bindings. It builds for iOS 15 by defau
 set `IPHONEOS_DEPLOYMENT_TARGET` to use a different minimum. The package is standalone:
 its lockfile is `crates/ytm-ffi/Cargo.lock`.
 
-Add `Frameworks/YtmFfi.xcframework` and `Generated/ytm_ffi.swift` to the Swift app
-target. The generated module map is included in each XCFramework slice. The app must
+The generated project links `Frameworks/YtmFfi.xcframework` and compiles
+`Generated/ytm_ffi.swift`. The generated module map is included in each XCFramework slice. The app must
 allow HTTP connections to loopback in App Transport Security (for example with
 `NSAllowsLocalNetworking` in `NSAppTransportSecurity`) and must retain `YtmCore` while
 playing: destroying it stops the local server. Its synchronous methods may perform

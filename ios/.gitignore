@@ -3,3 +3,4 @@ Generated/
 *.xcodeproj/
 build/
 DerivedData/
+Config/Signing.xcconfig

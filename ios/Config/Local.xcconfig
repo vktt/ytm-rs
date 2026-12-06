@@ -1,0 +1,2 @@
+// Optional local overrides are loaded if present.
+#include? "Signing.xcconfig"
