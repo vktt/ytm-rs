@@ -25,9 +25,7 @@ use crate::model::Track;
 /// The relay. `YTM_JAM_SERVER` overrides it (e.g. `ws://127.0.0.1:8787` for `wrangler dev`).
 const SERVER: &str = "wss://ytm-rs-jam.grapedjuice.workers.dev";
 
-/// Room codes: no 0/O, 1/I/L, so they survive being read out loud.
-pub const ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-pub const CODE_LEN: usize = 6;
+pub use crate::jam_link::{ALPHABET, CODE_LEN, normalize_code};
 
 /// Link that opens the app (through the website) and joins the room.
 pub fn share_link(code: &str) -> String {
@@ -49,14 +47,6 @@ pub fn new_code() -> String {
             c
         })
         .collect()
-}
-
-/// `code` cleaned up (case, spaces, dashes) if it's a valid room code: the 6 characters
-/// themselves, or Morphe Music's 8-character form of them, `JM` in front (`JMAB-C234`).
-pub fn normalize_code(code: &str) -> Option<String> {
-    let c: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_ascii_uppercase();
-    let key = if c.len() == CODE_LEN + 2 { c.strip_prefix("JM")? } else { &c };
-    (key.len() == CODE_LEN && key.chars().all(|ch| ALPHABET.contains(ch))).then(|| key.to_owned())
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -1,11 +1,11 @@
 //! Secrets (the Google and Spotify sign-ins) in the OS credential store: Windows
 //! Credential Manager, encrypted to the signed-in Windows user, on macOS the login
-//! Keychain, or on Linux the Secret Service (GNOME Keyring, KWallet).
+//! Keychain, on iOS the Keychain, or on Linux the Secret Service (GNOME Keyring, KWallet).
 //!
 //! A credential holds at most 2,560 bytes and a Google cookie is close to that, so a
 //! secret is split over numbered entries: `name`, `name #2`, `name #3`, …
-//! Linux without a Secret Service running, a Keychain that refuses, and other
-//! systems keep the secret in a file only this user can read, in the data folder.
+//! Linux without a Secret Service running, a macOS Keychain that refuses, and other
+//! non-iOS systems keep the secret in a file only this user can read, in the data folder.
 
 use std::path::Path;
 
@@ -23,7 +23,7 @@ fn key(name: &str, data_dir: &Path) -> String {
     }
 }
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "ios"))]
 mod store {
     /// Credential Manager's limit on one secret. Secrets written in parts are read back
     /// by this size everywhere, so those saved in parts by earlier versions still load.
@@ -104,7 +104,7 @@ mod store {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 mod file {
     use std::path::{Path, PathBuf};
 
@@ -170,7 +170,7 @@ mod file {
 
 /// The store everywhere but Windows: the Keychain on macOS or the Secret Service on
 /// Linux when one answers, otherwise the file in `dir`.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 mod either {
     use std::path::Path;
 
@@ -216,8 +216,25 @@ mod either {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 use either as backend;
+
+// iOS sessions stay in the Keychain. Do not silently fall back to a cookie file
+// if the Keychain is unavailable (for example, before the device is unlocked).
+#[cfg(target_os = "ios")]
+mod backend {
+    use std::path::Path;
+
+    pub fn get(key: &str, _dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+        super::store::get(key)
+    }
+    pub fn set(key: &str, _dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
+        super::store::set(key, secret)
+    }
+    pub fn delete(key: &str, _dir: &Path) -> anyhow::Result<()> {
+        super::store::delete(key)
+    }
+}
 
 /// Windows has only the Credential Manager; the data folder is just part of the key.
 #[cfg(windows)]

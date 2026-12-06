@@ -19,6 +19,7 @@ pub fn parse(text: &str) -> Option<Link> {
 }
 
 /// The first link pasted among `events`.
+#[cfg(feature = "desktop")]
 pub fn pasted(events: &[egui::Event]) -> Option<Link> {
     events.iter().find_map(|e| if let egui::Event::Paste(text) = e { parse(text) } else { None })
 }
@@ -176,6 +177,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "desktop")]
     fn a_link_among_what_was_pasted() {
         let paste = |t: &str| egui::Event::Paste(t.into());
         assert_eq!(pasted(&[paste("some words"), egui::Event::Copy, paste("see youtu.be/lYBUbBu4W08")]), song_link("lYBUbBu4W08", None));

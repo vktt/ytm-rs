@@ -32,39 +32,7 @@ const RELAUNCH_FLAG: &str = "--relaunch";
 /// The room code in a launch argument, if it is a jam link:
 /// `ytm-rs://jam/CODE[/]` (any case) or the https share link with `?c=CODE`.
 pub fn parse(arg: &str) -> Option<String> {
-    let arg = arg.trim().trim_matches('"');
-    let (scheme, rest) = arg.split_once("://")?;
-    let rest = rest.split('#').next().unwrap_or("");
-    if scheme.eq_ignore_ascii_case("ytm-rs") {
-        // `jam/CODE`, `jam/CODE/`, or `jam/?c=CODE`.
-        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let path = path.trim_end_matches('/');
-        let (host, code) = path.split_once('/').unwrap_or((path, ""));
-        if !host.eq_ignore_ascii_case("jam") {
-            return None;
-        }
-        if !code.is_empty() {
-            return normalize(code);
-        }
-        return query_param(query, "c").and_then(normalize);
-    }
-    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
-        let (path, query) = rest.split_once('?')?;
-        let lower = path.to_ascii_lowercase();
-        let path = lower.trim_end_matches('/').trim_end_matches("/index.html");
-        if path != "grapedjuice.github.io/ytm-rs/jam" {
-            return None;
-        }
-        return query_param(query, "c").and_then(normalize);
-    }
-    None
-}
-
-fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        (k == name).then_some(v)
-    })
+    crate::jam_link::parse(arg)
 }
 
 /// The first link among the process arguments, and the message that hands it to a

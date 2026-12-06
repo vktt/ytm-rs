@@ -3,6 +3,7 @@
 //! the helpers playback runs on, and logs stay.
 
 use std::path::Path;
+#[cfg(feature = "desktop")]
 use std::sync::{Arc, Mutex};
 
 /// Folders in the data folder that are only a cache.
@@ -71,6 +72,7 @@ fn clear_dir(dir: &Path) -> u64 {
 
 /// The cache's size as Settings shows it, measured and cleared off the UI thread.
 #[derive(Default)]
+#[cfg(feature = "desktop")]
 pub struct Storage {
     inner: Arc<Mutex<Inner>>,
     /// When it was last measured (app time, s).
@@ -78,6 +80,7 @@ pub struct Storage {
 }
 
 #[derive(Default)]
+#[cfg(feature = "desktop")]
 struct Inner {
     size: Option<u64>,
     clearing: bool,
@@ -86,8 +89,10 @@ struct Inner {
 }
 
 /// Measured again this often while Settings shows it: covers keep coming in.
+#[cfg(feature = "desktop")]
 const REMEASURE: f64 = 10.0;
 
+#[cfg(feature = "desktop")]
 impl Storage {
     /// The size, `None` until it's measured.
     pub fn size(&mut self, ctx: &egui::Context, data_dir: &Path, now: f64) -> Option<u64> {

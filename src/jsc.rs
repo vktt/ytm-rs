@@ -141,7 +141,12 @@ impl Solver {
             }
         }
         let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::Builder::new().name("jsc".into()).spawn(move || {
+        let builder = std::thread::Builder::new().name("jsc".into());
+        // QuickJS parses the large player script on this thread. iOS's default
+        // secondary-thread stack is too small for that work.
+        #[cfg(target_os = "ios")]
+        let builder = builder.stack_size(8 * 1024 * 1024);
+        builder.spawn(move || {
             let mut loaded: Option<(PathBuf, Runtime, Context)> = None;
             loop {
                 match rx.recv_timeout(IDLE) {
@@ -193,6 +198,9 @@ fn watchdog(rt: &Runtime) {
 /// Parse the player and extract its solver functions into a standalone script.
 fn preprocess(base: &str) -> anyhow::Result<String> {
     let rt = Runtime::new()?;
+    #[cfg(target_os = "ios")]
+    rt.set_max_stack_size(6 << 20);
+    #[cfg(not(target_os = "ios"))]
     rt.set_max_stack_size(64 << 20);
     watchdog(&rt);
     let ctx = Context::full(&rt)?;
@@ -208,6 +216,9 @@ fn preprocess(base: &str) -> anyhow::Result<String> {
 fn load(path: &Path) -> anyhow::Result<(Runtime, Context)> {
     let t = std::time::Instant::now();
     let rt = Runtime::new()?;
+    #[cfg(target_os = "ios")]
+    rt.set_max_stack_size(6 << 20);
+    #[cfg(not(target_os = "ios"))]
     rt.set_max_stack_size(64 << 20);
     watchdog(&rt);
     let ctx = Context::full(&rt)?;
