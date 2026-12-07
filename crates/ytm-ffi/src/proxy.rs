@@ -196,9 +196,59 @@ async fn cached_block(proxy: Arc<Proxy>, entry: Arc<Entry>, index: u64, size: u6
         if response.status() != StatusCode::PARTIAL_CONTENT { return Err(response.status()); }
         let data = tokio::time::timeout(std::time::Duration::from_secs(30), axum::body::to_bytes(response.into_body(), (end - start + 1) as usize)).await.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?.map_err(|_| StatusCode::BAD_GATEWAY)?;
         if data.len() as u64 != end - start + 1 { return Err(StatusCode::BAD_GATEWAY); }
+        let data = if index == 0 { patch_fmp4_duration(data) } else { data };
         Ok(data)
     }).await?;
     Ok(value.clone())
+}
+
+/// YouTube's adaptive AAC streams are DASH fragmented MP4s that write the full duration
+/// into `moov` (`mvhd`/`tkhd`/`mdhd`) in addition to the `moof` fragments. Apple's
+/// `AVPlayer` sums both, doubling the reported duration and breaking seeks past the real
+/// end. Per ISO 14496-12, fragmented MP4s (`mvex` present) must set those header
+/// durations to 0; zeroing them in-place preserves exact byte length and offsets.
+fn patch_fmp4_duration(data: Bytes) -> Bytes {
+    fn boxes(buf: &[u8], start: usize, end: usize) -> impl Iterator<Item = ([u8; 4], usize, usize)> + '_ {
+        let mut cursor = start;
+        std::iter::from_fn(move || {
+            if cursor + 8 > end { return None; }
+            let size = u32::from_be_bytes(buf[cursor..cursor + 4].try_into().ok()?) as usize;
+            if size < 8 || cursor + size > end { return None; }
+            let kind: [u8; 4] = buf[cursor + 4..cursor + 8].try_into().ok()?;
+            let body = cursor + 8;
+            let next = cursor + size;
+            cursor = next;
+            Some((kind, body, next))
+        })
+    }
+    let Some((_, moov_body, moov_end)) = boxes(&data, 0, data.len()).find(|(k, _, _)| k == b"moov") else { return data };
+    if !boxes(&data, moov_body, moov_end).any(|(k, _, _)| &k == b"mvex") { return data; }
+    let mut edits: Vec<(usize, usize)> = Vec::new();
+    let mut record = |body: usize, end: usize, v0: usize, v1: usize| {
+        if body >= end { return; }
+        match data[body] {
+            0 if body + v0 + 4 <= end => edits.push((body + v0, 4)),
+            1 if body + v1 + 8 <= end => edits.push((body + v1, 8)),
+            _ => {}
+        }
+    };
+    for (kind, body, end) in boxes(&data, moov_body, moov_end) {
+        if &kind == b"mvhd" { record(body, end, 16, 24); }
+        else if &kind == b"trak" {
+            for (tk, tb, te) in boxes(&data, body, end) {
+                if &tk == b"tkhd" { record(tb, te, 20, 28); }
+                else if &tk == b"mdia" {
+                    for (mk, mb, me) in boxes(&data, tb, te) {
+                        if &mk == b"mdhd" { record(mb, me, 16, 24); }
+                    }
+                }
+            }
+        }
+    }
+    if edits.is_empty() { return data; }
+    let mut out = data.to_vec();
+    for (offset, len) in edits { out[offset..offset + len].fill(0); }
+    Bytes::from(out)
 }
 
 async fn segment(State(proxy): State<Arc<Proxy>>, Path((id, index)): Path<(String, usize)>, method: Method, headers: HeaderMap) -> Response<Body> {
@@ -598,5 +648,38 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(count.load(Ordering::SeqCst), before, "release must stop scheduling prefetch");
         assert_eq!(client.get(url).send().await.unwrap().status(), 404);
+    }
+
+    #[test]
+    fn patch_fmp4_duration_zeroes_fragmented_headers_in_place() {
+        fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        }
+        let mut mvhd = vec![0u8; 24];
+        mvhd[16..20].copy_from_slice(&9_397_248u32.to_be_bytes());
+        let mut tkhd = vec![0u8; 28];
+        tkhd[20..24].copy_from_slice(&9_397_248u32.to_be_bytes());
+        let mut mdhd = vec![0u8; 24];
+        mdhd[16..20].copy_from_slice(&9_397_248u32.to_be_bytes());
+        let mdia = mp4_box(b"mdia", &mp4_box(b"mdhd", &mdhd));
+        let mut trak_body = mp4_box(b"tkhd", &tkhd);
+        trak_body.extend_from_slice(&mdia);
+        let trak = mp4_box(b"trak", &trak_body);
+        let mvex = mp4_box(b"mvex", &[0u8; 8]);
+        let mut moov_body = mp4_box(b"mvhd", &mvhd);
+        moov_body.extend_from_slice(&trak);
+        let plain = Bytes::from([mp4_box(b"ftyp", &[0u8; 8]), mp4_box(b"moov", &moov_body)].concat());
+        assert_eq!(patch_fmp4_duration(plain.clone()), plain, "non-fragmented MP4 must stay untouched");
+
+        moov_body.extend_from_slice(&mvex);
+        let fragmented = Bytes::from([mp4_box(b"ftyp", &[0u8; 8]), mp4_box(b"moov", &moov_body)].concat());
+        let patched = patch_fmp4_duration(fragmented.clone());
+        assert_eq!(patched.len(), fragmented.len(), "byte length must not change");
+        assert_ne!(patched, fragmented);
+        let target = 9_397_248u32.to_be_bytes();
+        assert!(!patched.windows(4).any(|w| w == target), "all three duration fields must be zeroed");
     }
 }
