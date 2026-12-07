@@ -60,6 +60,16 @@ final class YtmService: Sendable {
     func artist(id: String) async throws -> FfiArtistPage { try await call { try $0.artist(id: id) } }
     func playlist(id: String) async throws -> FfiCollection { try await call { try $0.playlist(id: id) } }
     func library() async throws -> FfiLibrary { try await call { try $0.library() } }
+    func userPlaylists() async throws -> [FfiCard] { try await call { try $0.userPlaylists() } }
+    func createPlaylist(title: String, description: String, privacy: String, videoIds: [String]) async throws -> String {
+        try await call { try $0.createPlaylist(title: title, description: description, privacy: privacy, videoIds: videoIds) }
+    }
+    func addToPlaylist(playlistId: String, videoId: String) async throws {
+        try await call { try $0.addToPlaylist(playlistId: playlistId, videoId: videoId) }
+    }
+    func removeFromPlaylist(playlistId: String, videoId: String, setVideoId: String) async throws {
+        try await call { try $0.removeFromPlaylist(playlistId: playlistId, videoId: videoId, setVideoId: setVideoId) }
+    }
     func history() async throws -> [FfiTrack] { try await call { try $0.history() } }
     func radio(videoId: String) async throws -> [FfiTrack] { try await call { try $0.radio(videoId: videoId) } }
     func resolveStream(videoId: String) async throws -> FfiPlaybackStream { try await call { try $0.resolveStream(videoId: videoId) } }

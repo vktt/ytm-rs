@@ -3,6 +3,7 @@ mod playback;
 mod proxy;
 mod types;
 mod downloads;
+mod playlists;
 pub use types::*;
 
 use std::{path::PathBuf, sync::Arc};
@@ -104,6 +105,20 @@ impl YtmCore {
         let (playlists, albums, artists) = self.runtime.block_on(async { tokio::try_join!(ytm::saved_playlists(&self.api), ytm::saved_albums(&self.api), ytm::subscribed_artists(&self.api)) })?;
         Ok(FfiLibrary { playlists: playlists.into_iter().map(Into::into).collect(), albums: albums.into_iter().map(Into::into).collect(), artists: artists.into_iter().map(Into::into).collect() })
     }
+    pub fn user_playlists(&self) -> Result<Vec<FfiCard>, YtmError> {
+        Ok(self.runtime.block_on(playlists::user_playlists(&self.api))?.into_iter().map(Into::into).collect())
+    }
+    pub fn create_playlist(&self, title: String, description: String, privacy: String, video_ids: Vec<String>) -> Result<String, YtmError> {
+        Ok(self.runtime.block_on(playlists::create(&self.api, &title, &description, &privacy, &video_ids))?)
+    }
+    pub fn add_to_playlist(&self, playlist_id: String, video_id: String) -> Result<(), YtmError> {
+        self.runtime.block_on(ytm::add_videos(&self.api, &playlist_id, &[video_id], ytm::Duplicates::Skip))?;
+        Ok(())
+    }
+    pub fn remove_from_playlist(&self, playlist_id: String, video_id: String, set_video_id: String) -> Result<(), YtmError> {
+        self.runtime.block_on(ytm::remove_videos(&self.api, &playlist_id, &[(video_id, set_video_id)]))?;
+        Ok(())
+    }
     pub fn history(&self) -> Result<Vec<FfiTrack>, YtmError> { Ok(self.runtime.block_on(ytm::history(&self.api))?.into_iter().map(Into::into).collect()) }
     pub fn radio(&self, video_id: String) -> Result<Vec<FfiTrack>, YtmError> { Ok(self.runtime.block_on(ytm::radio(&self.api, &video_id, None, self.is_signed_in(), 100))?.into_iter().map(Into::into).collect()) }
     pub fn resolve_stream(&self, video_id: String) -> Result<FfiPlaybackStream, YtmError> {
@@ -188,5 +203,18 @@ mod tests {
         assert_eq!(Api::new(&dir).account().unwrap().channel(), None);
         core.api.try_sign_out().unwrap();
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn playlist_operations_require_a_signed_in_account() {
+        let dir = std::env::current_dir().unwrap().join("target").join(format!("playlist-test-{}", uuid::Uuid::new_v4()));
+        let core = YtmCore::new(dir.to_string_lossy().into_owned()).unwrap();
+        assert!(core.user_playlists().is_err());
+        assert!(core.create_playlist("Mix".into(), "".into(), "PRIVATE".into(), vec!["song".into()]).is_err());
+        assert!(core.add_to_playlist("PLone".into(), "song".into()).is_err());
+        assert!(core.remove_from_playlist("PLone".into(), "song".into(), "entry".into()).is_err());
+        drop(core);
+        std::fs::remove_dir(dir.join("downloads")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

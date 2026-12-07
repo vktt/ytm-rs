@@ -4,10 +4,12 @@ import AVKit
 struct NowPlayingView: View {
     @Environment(PlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
+    @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
     @State private var section = 0
     @State private var scrubbing = false
     @State private var scrubTime = 0.0
+    @State private var playlistSelection: PlaylistSelection?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -52,6 +54,9 @@ struct NowPlayingView: View {
                         }.font(.title3)
                         HStack(spacing: 24) {
                             AirPlayPicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
+                            Button { playlistSelection = PlaylistSelection(track: track) } label: {
+                                Image(systemName: "text.badge.plus").font(.title2).frame(width: 44, height: 44)
+                            }.accessibilityLabel("Add to Playlist").disabled(!state.signedIn)
                             if downloads.activeDownloads.contains(track.id) { ProgressView().frame(width: 44, height: 44) }
                             else {
                                 Button {
@@ -79,6 +84,7 @@ struct NowPlayingView: View {
                 if section == 1 { player.requestLyrics() }
             }
             .onChange(of: player.playbackID) { _, _ in scrubbing = false }
+            .sheet(item: $playlistSelection) { selection in AddToPlaylistSheet(track: selection.track) }
         }
     }
     private var repeatLabel: String {
@@ -115,6 +121,11 @@ struct NowPlayingView: View {
         let value = seconds.isFinite ? max(0, Int(seconds)) : 0
         return String(format: "%d:%02d", value / 60, value % 60)
     }
+}
+
+private struct PlaylistSelection: Identifiable {
+    let id = UUID()
+    let track: FfiTrack
 }
 
 private struct AirPlayPicker: UIViewRepresentable {

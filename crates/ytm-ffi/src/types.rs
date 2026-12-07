@@ -112,6 +112,17 @@ mod tests {
         assert!(matches!(FfiCard::from(c).target, FfiTarget::Song { track } if track.id == "song"));
     }
     #[test]
+    fn collection_preserves_playlist_entry_ids_by_row() {
+        let collection = backend::Collection {
+            id: "PLone".into(), is_album: false, save_id: None, mix: None, title: "Mix".into(), subtitle: String::new(), artists: vec![], description: None, thumbs: vec![],
+            tracks: vec![model::Track { id: "song".into(), ..Default::default() }, model::Track { id: "song".into(), ..Default::default() }],
+            set_ids: vec![Some("first".into()), Some("second".into())], count: Some(2), owned: true, sorts: vec![],
+        };
+        let ffi = FfiCollection::from(collection);
+        assert_eq!(ffi.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["song", "song"]);
+        assert_eq!(ffi.set_ids, [Some("first".into()), Some("second".into())]);
+    }
+    #[test]
     fn word_timing_survives_conversion() {
         let lyrics = lyrics::Lyrics { lines: vec![lyrics::Line { start: 100, dur: 500, text: "hello".into(), parts: vec![lyrics::Part { start: 120, dur: 250, text: "hello".into(), bg: false }], ..Default::default() }], sync: lyrics::Sync::Word, provider: lyrics::Provider::YoutubePlain, language: None, songwriters: vec![], unison: None };
         let ffi = FfiLyrics::from(lyrics);

@@ -21,7 +21,7 @@ All items live in `ios/` and `crates/ytm-ffi/` so rebasing against upstream `gra
 7. [ ] **Sleep timer:** 15 / 30 / 60 min or End of Track in Now Playing.
 
 ### Wave 2 — Playlists Management (`crates/ytm-ffi` + SwiftUI)
-8. [ ] **Add to Playlist / Create Playlist:** expose playlist creation and add/remove track endpoints from `ytm-rs` through `ytm-ffi`, plus an "Add to Playlist" sheet in SwiftUI.
+8. [x] **Add to Playlist / Create Playlist:** expose playlist creation and add/remove track endpoints from `ytm-rs` through `ytm-ffi`, plus an "Add to Playlist" sheet in SwiftUI.
 
 ### Wave 3 — Native iOS Extensions (`ios/`)
 9. [ ] **Dynamic Island / Live Activity:** `ActivityKit` + WidgetKit extension showing artwork, track title/artist, and playback state on Lock Screen and Dynamic Island.
