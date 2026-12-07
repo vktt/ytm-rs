@@ -24,6 +24,7 @@ pub struct YtmCore {
     proxy: Arc<proxy::Proxy>,
     resolver: Arc<Resolver>,
     lyrics: lyrics::Client,
+    channels: std::sync::Mutex<Option<(u64, Vec<Option<String>>)>>,
 }
 
 #[uniffi::export]
@@ -40,7 +41,7 @@ impl YtmCore {
             let resolver = Arc::new(Resolver { api: api.clone(), http: http.clone(), solver: ytm_rs::jsc::Solver::new(&dir) });
             let proxy = runtime.block_on(proxy::Proxy::start(resolver.clone()))?;
             let lyrics = lyrics::Client::new(http, &dir);
-            Ok(Arc::new(YtmCore { runtime, api, proxy, resolver, lyrics }))
+            Ok(Arc::new(YtmCore { runtime, api, proxy, resolver, lyrics, channels: std::sync::Mutex::new(None) }))
         }
         create(data_dir).map_err(Into::into)
     }
@@ -52,15 +53,30 @@ impl YtmCore {
             if let Some(previous) = previous { self.api.sign_in((*previous).clone()); } else { self.api.sign_out(); }
             return Err(YtmError::Failure { message: "Could not save the session in the credential store".into() });
         }
-        self.proxy.clear();
         Ok(())
     }
-    pub fn clear_session(&self) -> Result<(), YtmError> { self.api.try_sign_out()?; self.proxy.clear(); Ok(()) }
+    pub fn clear_session(&self) -> Result<(), YtmError> { self.api.try_sign_out()?; Ok(()) }
     pub fn is_signed_in(&self) -> bool { self.api.account().is_some() }
     pub fn account_info(&self) -> Result<Option<FfiAccount>, YtmError> {
         if !self.is_signed_in() { return Ok(None); }
         let (name, photo_url) = self.runtime.block_on(ytm::account(&self.api))?;
         Ok(Some(FfiAccount { name, photo_url }))
+    }
+    pub fn channels(&self) -> Result<Vec<FfiChannel>, YtmError> {
+        let epoch = self.api.epoch();
+        let list = self.runtime.block_on(ytm::channels(&self.api))?;
+        if self.api.epoch() != epoch { return Err(YtmError::Failure { message: "The account changed. Please try again.".into() }); }
+        let current = self.api.account().and_then(|s| s.channel().map(str::to_owned));
+        let channels = ffi_channels(list, current);
+        *self.channels.lock().unwrap_or_else(|e| e.into_inner()) = Some((epoch, channels.iter().map(|c| c.page_id.clone()).collect()));
+        Ok(channels)
+    }
+    pub fn switch_channel(&self, page_id: Option<String>) -> Result<(), YtmError> {
+        let channels = self.channels.lock().unwrap_or_else(|e| e.into_inner());
+        let (epoch, ids) = channels.as_ref().ok_or_else(|| YtmError::Failure { message: "Refresh the channel list first.".into() })?;
+        if !ids.contains(&page_id) { return Err(YtmError::Failure { message: "This channel is no longer available.".into() }); }
+        self.api.switch_channel(page_id, *epoch)?;
+        Ok(())
     }
     pub fn home(&self, mood_params: Option<String>) -> Result<FfiHomePage, YtmError> {
         Ok(self.runtime.block_on(ytm::home(&self.api, mood_params.as_deref(), self.is_signed_in()))?.into())
@@ -89,10 +105,20 @@ impl YtmCore {
     pub fn radio(&self, video_id: String) -> Result<Vec<FfiTrack>, YtmError> { Ok(self.runtime.block_on(ytm::radio(&self.api, &video_id, None, self.is_signed_in(), 100))?.into_iter().map(Into::into).collect()) }
     pub fn resolve_stream(&self, video_id: String) -> Result<FfiPlaybackStream, YtmError> {
         let stream = self.runtime.block_on(self.resolver.resolve(&video_id))?;
-        let (size, content_type) = match &stream.media { Media::File { size, .. } => (Some(*size), "audio/mp4"), Media::Hls { .. } => (None, "application/vnd.apple.mpegurl") };
-        let result = FfiPlaybackStream { url: self.proxy.register(video_id, stream.clone()), duration_ms: stream.duration_ms, size, content_type: content_type.into(), loudness_db: stream.loudness_db };
-        Ok(result)
+        self.runtime.block_on(self.proxy.ensure_running())?;
+        Ok(self.playback_stream(video_id, stream))
     }
+    pub fn resolve_stream_fallback(&self, video_id: String) -> Result<FfiPlaybackStream, YtmError> {
+        let stream = self.runtime.block_on(async {
+            match self.resolver.resolve_from(playback::Source::Hls, &video_id).await {
+                Ok(stream) => Ok(stream),
+                Err(_) => self.resolver.resolve(&video_id).await,
+            }
+        })?;
+        self.runtime.block_on(self.proxy.ensure_running())?;
+        Ok(self.playback_stream(video_id, stream))
+    }
+    pub fn release_stream(&self, url: String) { self.proxy.release(&url); }
     pub fn lyrics(&self, track: FfiTrack) -> Result<FfiLyrics, YtmError> {
         let track: model::Track = track.into();
         let (bare_song, main_artist) = ytm::lyrics_names(&track);
@@ -102,4 +128,54 @@ impl YtmCore {
         Ok(set.sources.into_iter().find(lyrics::usable).map(Into::into).unwrap_or(FfiLyrics { lines: vec![], sync: FfiLyricsSync::None, provider: None, language: None, songwriters: vec![] }))
     }
     pub fn set_like(&self, video_id: String, liked: bool) -> Result<(), YtmError> { self.runtime.block_on(ytm::set_like(&self.api, &video_id, liked))?; Ok(()) }
+}
+
+fn ffi_channels(list: Vec<ytm::Channel>, current: Option<String>) -> Vec<FfiChannel> {
+    list.into_iter().map(|c| FfiChannel { is_selected: c.page_id == current, name: c.name, handle: c.handle, avatar_url: c.avatar_url, page_id: c.page_id }).collect()
+}
+
+impl YtmCore {
+    fn playback_stream(&self, video_id: String, stream: playback::Resolved) -> FfiPlaybackStream {
+        let (size, content_type) = match &stream.media { Media::File { size, .. } => (Some(*size), "audio/mp4"), Media::Hls { .. } => (None, "application/vnd.apple.mpegurl") };
+        FfiPlaybackStream { url: self.proxy.register(video_id, stream.clone()), duration_ms: stream.duration_ms, size, content_type: content_type.into(), loudness_db: stream.loudness_db }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_selection_marks_the_persisted_page() {
+        let list = vec![
+            ytm::Channel { name: "Personal".into(), handle: None, avatar_url: None, has_channel: true, page_id: None },
+            ytm::Channel { name: "Brand".into(), handle: Some("@brand".into()), avatar_url: Some("https://example.com/avatar".into()), has_channel: true, page_id: Some("brand".into()) },
+        ];
+        let channels = ffi_channels(list.clone(), Some("brand".into()));
+        assert!(!channels[0].is_selected);
+        assert!(channels[1].is_selected);
+        assert_eq!(channels[1].handle.as_deref(), Some("@brand"));
+        assert_eq!(channels[1].avatar_url.as_deref(), Some("https://example.com/avatar"));
+        assert!(ffi_channels(list, None)[0].is_selected);
+    }
+
+    #[test]
+    fn switching_channel_is_persisted_and_rejects_stale_lists() {
+        let dir = std::env::current_dir().unwrap().join("target").join(format!("channel-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = YtmCore::new(dir.to_string_lossy().into_owned()).unwrap();
+        assert!(core.api.sign_in(ytm_rs::webmusic::Session::new("SAPISID=test".into(), 0, None)));
+        let epoch = core.api.epoch();
+        *core.channels.lock().unwrap() = Some((epoch, vec![None, Some("brand".into())]));
+        assert!(core.switch_channel(Some("other".into())).is_err());
+        core.switch_channel(Some("brand".into())).unwrap();
+        assert_eq!(core.api.account().unwrap().channel(), Some("brand"));
+        assert_eq!(Api::new(&dir).account().unwrap().channel(), Some("brand"));
+        assert!(core.switch_channel(None).is_err());
+        *core.channels.lock().unwrap() = Some((core.api.epoch(), vec![None, Some("brand".into())]));
+        core.switch_channel(None).unwrap();
+        assert_eq!(Api::new(&dir).account().unwrap().channel(), None);
+        core.api.try_sign_out().unwrap();
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

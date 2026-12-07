@@ -1674,6 +1674,7 @@ pub async fn account(api: &Api) -> anyhow::Result<(Option<String>, Option<String
 pub struct Channel {
     pub name: String,
     pub handle: Option<String>,
+    pub avatar_url: Option<String>,
     /// The Google account itself may have no YouTube channel ("No channel" in the
     /// switcher); it still has a library of its own.
     pub has_channel: bool,
@@ -1713,8 +1714,9 @@ fn parse_channels(v: &Value) -> Vec<Channel> {
             let page_id = tokens.iter().find_map(|t| t["pageIdToken"]["pageId"].as_str()).map(str::to_owned);
             let login = datasync.map(|(a, b)| if b.is_empty() { a } else { b }).filter(|l| !l.is_empty()).map(str::to_owned);
             let handle = plain(&i["channelHandle"]).or_else(|| plain(&i["accountByline"]).filter(|b| b.starts_with('@')));
+            let avatar_url = arr(&i["accountPhoto"]["thumbnails"]).last().and_then(|t| t["url"].as_str()).map(str::to_owned);
             let has_channel = i["hasChannel"].as_bool().or_else(|| tokens.iter().find_map(|t| t["accountStateToken"]["hasChannel"].as_bool())).unwrap_or(true);
-            let channel = Channel { name: plain(&i["accountName"])?, handle, has_channel, page_id };
+            let channel = Channel { name: plain(&i["accountName"])?, handle, avatar_url, has_channel, page_id };
             Some((i["isSelected"].as_bool().unwrap_or(false), login, channel))
         })
         .collect();
@@ -2961,6 +2963,7 @@ mod tests {
         }
         let mut item = json!({
             "accountName": {"runs": [{"text": name}]},
+            "accountPhoto": {"thumbnails": [{"url": "https://example.com/avatar"}]},
             "isSelected": selected,
             "serviceEndpoint": {"selectActiveIdentityEndpoint": {"supportedTokens": tokens}},
         });
@@ -2993,6 +2996,7 @@ mod tests {
         let ids: Vec<_> = list.iter().map(|c| (c.name.as_str(), c.page_id.as_deref())).collect();
         assert_eq!(ids, [("Ada", None), ("Ada Records", Some("900")), ("Ada Live", Some("901"))]);
         assert_eq!(list[0].handle.as_deref(), Some("@ada"));
+        assert_eq!(list[0].avatar_url.as_deref(), Some("https://example.com/avatar"));
         assert!(list.iter().all(|c| c.has_channel));
     }
 

@@ -71,6 +71,8 @@ pub enum FfiLyricsSync { None, Line, Word }
 pub struct FfiLyrics { pub lines: Vec<FfiLyricLine>, pub sync: FfiLyricsSync, pub provider: Option<String>, pub language: Option<String>, pub songwriters: Vec<String> }
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiAccount { pub name: Option<String>, pub photo_url: Option<String> }
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiChannel { pub name: String, pub handle: Option<String>, pub avatar_url: Option<String>, pub page_id: Option<String>, pub is_selected: bool }
 
 impl From<model::Link> for FfiLink { fn from(v: model::Link) -> Self { Self { name: v.name, id: v.id } } }
 impl From<FfiLink> for model::Link { fn from(v: FfiLink) -> Self { Self { name: v.name, id: v.id } } }

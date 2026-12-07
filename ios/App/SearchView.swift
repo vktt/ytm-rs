@@ -8,6 +8,7 @@ struct SearchView: View {
     @State private var error: String?
     @State private var loading = false
     @State private var searchTask: Task<Void, Never>?
+    @FocusState private var focused: Bool
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
@@ -32,16 +33,32 @@ struct SearchView: View {
                 } else if query.isEmpty {
                     ContentUnavailableView("Search Music", systemImage: "magnifyingglass", description: Text("Find songs, albums, artists, and playlists."))
                 }
+                if focused && !suggestions.isEmpty {
+                    VStack(alignment: .leading) {
+                        ForEach(suggestions, id: \.self) { suggestion in
+                            Button(suggestion) { query = suggestion; search() }
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                        }
+                    }.padding(.horizontal)
+                }
             }.padding(.vertical)
         }
         .navigationTitle("Search")
-        .searchable(text: $query, prompt: "Songs, artists, albums")
-        .searchSuggestions {
-            ForEach(suggestions, id: \.self) { suggestion in
-                Text(suggestion).searchCompletion(suggestion)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Songs, albums, artists, playlists", text: $query)
+                    .focused($focused).submitLabel(.search).onSubmit { search() }
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button { query = ""; results = nil; searchTask?.cancel(); loading = false } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }.accessibilityLabel("Clear search")
+                }
             }
+            .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
         }
-        .onSubmit(of: .search) { search() }
         .task(id: query) {
             let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { suggestions = []; return }
@@ -55,6 +72,7 @@ struct SearchView: View {
     private func search() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        focused = false; suggestions = []
         searchTask?.cancel()
         loading = true; error = nil
         searchTask = Task {

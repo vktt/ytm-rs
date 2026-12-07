@@ -15,11 +15,16 @@ final class PlayerManager {
     private var lyricsTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
     private var radioTask: Task<Void, Never>?
+    private var stallTask: Task<Void, Never>?
     private var generation = UUID()
     private var artwork: MPMediaItemArtwork?
+    private var streamURL: String?
     private var resumeAfterInterruption = false
     private var wantsPlayback = false
     private var itemObservation: NSKeyValueObservation?
+    private var recoveryAttempted = false
+    private var resolving = false
+    private var pendingSeek: UUID?
 
     private(set) var queue: [FfiTrack] = []
     private(set) var currentIndex = 0
@@ -48,7 +53,7 @@ final class PlayerManager {
         catch { errorMessage = error.localizedDescription }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.player.currentItem != nil, !self.resolving, self.pendingSeek == nil else { return }
                 self.currentTime = time.seconds.isFinite ? max(0, time.seconds) : 0
                 let seconds = self.player.currentItem?.duration.seconds ?? 0
                 if seconds.isFinite && seconds > 0 { self.duration = seconds }
@@ -60,6 +65,25 @@ final class PlayerManager {
             Task { @MainActor in
                 guard let self, notification.object as? AVPlayerItem === self.player.currentItem else { return }
                 self.itemEnded()
+            }
+        })
+        observers.append(center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+            Task { @MainActor in
+                guard let self, let item = notification.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                self.recover(item: item, message: item.error?.localizedDescription ?? "The stream stopped unexpectedly.")
+            }
+        })
+        observers.append(center.addObserver(forName: .AVPlayerItemPlaybackStalled, object: nil, queue: .main) { [weak self] notification in
+            Task { @MainActor in
+                guard let self, let item = notification.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                self.stallTask?.cancel()
+                let position = self.currentTime
+                self.stallTask = Task { [weak self, weak item] in
+                    try? await Task.sleep(for: .seconds(15))
+                    guard !Task.isCancelled, let self, let item, item === self.player.currentItem,
+                          self.wantsPlayback, self.currentTime <= position + 0.5 else { return }
+                    self.recover(item: item, message: "Playback stalled. Please try playing the track again.")
+                }
             }
         })
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] notification in
@@ -108,9 +132,19 @@ final class PlayerManager {
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
+        stallTask?.cancel()
         let bounded = max(0, min(seconds, duration > 0 ? duration : seconds))
         currentTime = bounded
-        player.seek(to: CMTime(seconds: bounded, preferredTimescale: 600))
+        player.currentItem?.cancelPendingSeeks()
+        if !resolving, player.currentItem != nil {
+            let token = UUID(); pendingSeek = token
+            player.seek(to: CMTime(seconds: bounded, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.pendingSeek == token else { return }
+                    self.pendingSeek = nil
+                }
+            }
+        } else { pendingSeek = nil }
         updateNowPlaying()
     }
 
@@ -138,14 +172,16 @@ final class PlayerManager {
             if loadTask == nil, currentTrack != nil { loadCurrent() } else { updateNowPlaying() }
             return
         }
+        if let item = player.currentItem, item.status == .failed { recover(item: item, message: item.error?.localizedDescription ?? "Playback failed."); return }
         do { try AVAudioSession.sharedInstance().setActive(true); player.play(); isPlaying = true; updateNowPlaying() }
         catch { wantsPlayback = false; isPlaying = false; errorMessage = error.localizedDescription; updateNowPlaying() }
     }
 
     func stop() {
-        loadTask?.cancel(); lyricsTask?.cancel(); artworkTask?.cancel(); radioTask?.cancel()
-        generation = UUID(); loadTask = nil; radioTask = nil; itemObservation = nil
-        pause(); player.replaceCurrentItem(with: nil)
+        loadTask?.cancel(); lyricsTask?.cancel(); artworkTask?.cancel(); radioTask?.cancel(); stallTask?.cancel()
+        player.currentItem?.cancelPendingSeeks()
+        generation = UUID(); loadTask = nil; radioTask = nil; itemObservation = nil; resolving = false; pendingSeek = nil
+        pause(); player.replaceCurrentItem(with: nil); releaseStream()
         queue = []; currentIndex = 0; currentTime = 0; duration = 0; lyrics = nil
         updateNowPlaying()
     }
@@ -180,12 +216,13 @@ final class PlayerManager {
 
     private func loadCurrent() {
         guard let track = currentTrack else { return }
-        loadTask?.cancel(); lyricsTask?.cancel(); artworkTask?.cancel(); radioTask?.cancel()
-        radioTask = nil; itemObservation = nil
+        loadTask?.cancel(); lyricsTask?.cancel(); artworkTask?.cancel(); radioTask?.cancel(); stallTask?.cancel()
+        player.currentItem?.cancelPendingSeeks()
+        radioTask = nil; itemObservation = nil; pendingSeek = nil
         generation = UUID()
         let token = generation
-        player.pause(); player.replaceCurrentItem(with: nil)
-        wantsPlayback = true; isPlaying = true; currentTime = 0; duration = Double(track.duration ?? 0)
+        player.pause(); player.replaceCurrentItem(with: nil); releaseStream()
+        wantsPlayback = true; isPlaying = true; currentTime = 0; duration = Double(track.duration ?? 0); recoveryAttempted = false
         lyrics = nil; lyricsLoading = false; lyricsError = nil; liked = false; artwork = nil; errorMessage = nil
         updateNowPlaying()
         if let urlString = track.thumbs.last?.url, let url = URL(string: urlString) {
@@ -196,28 +233,58 @@ final class PlayerManager {
                 updateNowPlaying()
             }
         }
+        resolve(track: track, token: token, fallback: false)
+    }
+
+    private func recover(item: AVPlayerItem, message: String) {
+        guard item === player.currentItem, !resolving else { return }
+        guard !recoveryAttempted, let track = currentTrack else {
+            pause(); errorMessage = message + " Try playing the track again."; return
+        }
+        recoveryAttempted = true
+        stallTask?.cancel(); item.cancelPendingSeeks(); itemObservation = nil; pendingSeek = nil
+        player.pause(); player.replaceCurrentItem(with: nil); releaseStream()
+        resolve(track: track, token: generation, fallback: true)
+    }
+
+    private func resolve(track: FfiTrack, token: UUID, fallback: Bool) {
+        loadTask?.cancel()
+        resolving = true
         loadTask = Task { [self] in
             do {
-                let stream = try await service.resolveStream(videoId: track.id)
-                guard !Task.isCancelled, token == generation else { return }
+                let stream = try await (fallback ? service.resolveStreamFallback(videoId: track.id) : service.resolveStream(videoId: track.id))
+                guard !Task.isCancelled, token == generation else {
+                    Task.detached { [service] in try? await service.releaseStream(url: stream.url) }
+                    return
+                }
                 loadTask = nil
                 guard let url = URL(string: stream.url), url.host == "127.0.0.1" || url.host == "localhost" else {
-                    pause(); errorMessage = "The playback URL is invalid."; return
+                    resolving = false; pause(); errorMessage = "The playback URL is invalid."; return
                 }
                 duration = Double(stream.durationMs) / 1000
                 let item = AVPlayerItem(url: url)
+                streamURL = stream.url
                 itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
                     guard item.status == .failed else { return }
                     let message = item.error?.localizedDescription ?? "The stream could not be played."
                     Task { @MainActor in
-                        guard let self, token == self.generation else { return }
-                        self.pause(); self.player.replaceCurrentItem(with: nil); self.errorMessage = message
+                        guard let self, token == self.generation, item === self.player.currentItem else { return }
+                        self.recover(item: item, message: message)
                     }
                 }
                 player.replaceCurrentItem(with: item)
+                let position = currentTime
+                resolving = false
                 if wantsPlayback { resume() } else { updateNowPlaying() }
-            } catch { if !Task.isCancelled && token == generation { loadTask = nil; pause(); errorMessage = error.localizedDescription } }
+                if position > 0 { seek(to: position) }
+            } catch { if !Task.isCancelled && token == generation { loadTask = nil; resolving = false; pause(); errorMessage = error.localizedDescription + " Try playing the track again." } }
         }
+    }
+
+    private func releaseStream() {
+        guard let url = streamURL else { return }
+        streamURL = nil
+        Task.detached { [service] in try? await service.releaseStream(url: url) }
     }
 
     private func itemEnded() {

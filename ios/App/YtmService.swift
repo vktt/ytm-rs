@@ -4,6 +4,7 @@ import Foundation
 // core itself is thread-safe and owns its runtime; calls clone its Arc across FFI.
 extension YtmCore: @unchecked Sendable {}
 extension FfiAccount: @unchecked Sendable {}
+extension FfiChannel: @unchecked Sendable {}
 extension FfiLink: @unchecked Sendable {}
 extension FfiThumb: @unchecked Sendable {}
 extension FfiTrack: @unchecked Sendable {}
@@ -48,6 +49,8 @@ final class YtmService: Sendable {
     func clearSession() async throws { try await call { try $0.clearSession() } }
     func isSignedIn() async throws -> Bool { try await call { $0.isSignedIn() } }
     func accountInfo() async throws -> FfiAccount? { try await call { try $0.accountInfo() } }
+    func channels() async throws -> [FfiChannel] { try await call { try $0.channels() } }
+    func switchChannel(pageId: String?) async throws { try await call { try $0.switchChannel(pageId: pageId) } }
     func home(moodParams: String? = nil) async throws -> FfiHomePage { try await call { try $0.home(moodParams: moodParams) } }
     func explore() async throws -> FfiExplorePage { try await call { try $0.explore() } }
     func search(query: String) async throws -> FfiSearchResults { try await call { try $0.search(query: query) } }
@@ -59,6 +62,8 @@ final class YtmService: Sendable {
     func history() async throws -> [FfiTrack] { try await call { try $0.history() } }
     func radio(videoId: String) async throws -> [FfiTrack] { try await call { try $0.radio(videoId: videoId) } }
     func resolveStream(videoId: String) async throws -> FfiPlaybackStream { try await call { try $0.resolveStream(videoId: videoId) } }
+    func resolveStreamFallback(videoId: String) async throws -> FfiPlaybackStream { try await call { try $0.resolveStreamFallback(videoId: videoId) } }
+    func releaseStream(url: String) async throws { try await call { $0.releaseStream(url: url) } }
     func lyrics(track: FfiTrack) async throws -> FfiLyrics { try await call { try $0.lyrics(track: track) } }
     func setLike(videoId: String, liked: Bool) async throws { try await call { try $0.setLike(videoId: videoId, liked: liked) } }
 }

@@ -5,21 +5,57 @@ struct SignInView: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
+    @State private var showChannels = false
     var body: some View {
         NavigationStack {
             SignInWebView(service: state.service) { result in
                 switch result {
                 case .success:
-                    Task { await state.signedInSuccessfully(); dismiss() }
+                    Task { await state.signedInSuccessfully(); if state.channels.count > 1 { showChannels = true } else { dismiss() } }
                 case .failure(let failure): error = failure.localizedDescription
                 }
             }
             .navigationTitle("Sign In")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showChannels, onDismiss: { dismiss() }) { ChannelPicker() }
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .alert("Sign In Failed", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
+        }
+    }
+}
+
+struct ChannelPicker: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.dismiss) private var dismiss
+    @State private var switching = false
+    var body: some View {
+        NavigationStack {
+            List(state.channels.indices, id: \.self) { index in
+                let channel = state.channels[index]
+                Button {
+                    if channel.isSelected { dismiss(); return }
+                    switching = true
+                    Task { await state.switchChannel(channel); switching = false; if state.errorMessage == nil { dismiss() } }
+                } label: {
+                    HStack {
+                        ArtworkImage(url: channel.avatarUrl, size: 40, round: true)
+                        VStack(alignment: .leading) {
+                            Text(channel.name)
+                            if let handle = channel.handle { Text(handle).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        if channel.isSelected { Image(systemName: "checkmark") }
+                    }
+                }.disabled(switching)
+            }
+            .navigationTitle("Switch account / channel")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .alert("Account Error", isPresented: Binding(get: { state.errorMessage != nil }, set: { if !$0 { state.errorMessage = nil } })) {
+                Button("OK", role: .cancel) { state.errorMessage = nil }
+            } message: { Text(state.errorMessage ?? "") }
         }
     }
 }

@@ -27,6 +27,7 @@ struct NowPlayingView: View {
                         }
                         VStack(spacing: 0) {
                             Slider(value: Binding(get: { scrubbing ? scrubTime : min(player.currentTime, max(player.duration, 1)) }, set: { scrubTime = $0 }), in: 0...max(player.duration, 1), onEditingChanged: { editing in
+                                if editing { scrubTime = min(player.currentTime, max(player.duration, 1)) }
                                 scrubbing = editing
                                 if !editing { player.seek(to: scrubTime) }
                             })
@@ -64,6 +65,7 @@ struct NowPlayingView: View {
             .task(id: "\(section)-\(player.playbackID)") {
                 if section == 1 { player.requestLyrics() }
             }
+            .onChange(of: player.playbackID) { _, _ in scrubbing = false }
         }
     }
     private var repeatLabel: String {

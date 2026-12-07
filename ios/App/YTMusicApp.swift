@@ -10,6 +10,7 @@ final class AppState {
     var account: FfiAccount?
     var authRevision = 0
     var errorMessage: String?
+    var channels: [FfiChannel] = []
 
     init() {
         let service = YtmService()
@@ -27,6 +28,21 @@ final class AppState {
     func signedInSuccessfully() async {
         authRevision += 1
         await refreshAccount()
+        await refreshChannels()
+    }
+
+    func refreshChannels() async {
+        do { channels = try await service.channels() }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    func switchChannel(_ channel: FfiChannel) async {
+        do {
+            try await service.switchChannel(pageId: channel.pageId)
+            authRevision += 1
+            await refreshAccount()
+            await refreshChannels()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func signOut() async {
@@ -40,7 +56,7 @@ final class AppState {
                     await store.deleteCookie(cookie)
                 }
             }
-            signedIn = false; account = nil; authRevision += 1
+            signedIn = false; account = nil; channels = []; authRevision += 1
         } catch { errorMessage = error.localizedDescription }
     }
 }
