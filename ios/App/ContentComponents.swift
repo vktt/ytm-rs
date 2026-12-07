@@ -12,22 +12,31 @@ struct TrackRow: View {
     let track: FfiTrack
     let action: () -> Void
     @Environment(PlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                ArtworkImage(url: track.artworkURL, size: 52)
+                ArtworkImage(url: downloads.artworkURL(for: track), size: 52)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(track.title).font(.body).lineLimit(1)
                     Text(track.artistText).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if downloads.activeDownloads.contains(track.id) { ProgressView().controlSize(.small) }
+                else if downloads.downloadedIds.contains(track.id) { Image(systemName: "arrow.down.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Downloaded") }
             }.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }
             Button("Add to Queue", systemImage: "text.badge.plus") { player.appendToQueue(track) }
+            if downloads.downloadedIds.contains(track.id) {
+                Button("Remove Download", systemImage: "trash", role: .destructive) { Task { await downloads.delete(videoId: track.id) } }
+            } else {
+                Button("Download", systemImage: "arrow.down.circle") { Task { await downloads.download(track) } }
+                    .disabled(downloads.activeDownloads.contains(track.id))
+            }
         }
     }
 }

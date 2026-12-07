@@ -13,6 +13,13 @@ pub struct Resolved { pub source: Source, pub media: Media, pub duration_ms: u64
 pub struct Resolver { pub api: Arc<Api>, pub http: reqwest::Client, pub solver: jsc::Solver }
 
 impl Resolver {
+    pub async fn resolve_download(&self, id: &str) -> anyhow::Result<Resolved> {
+        // HLS is not a progressive AAC file and cannot be saved as an m4a.
+        let first = match self.resolve_from(Source::Vision, id).await { Ok(s) => return Ok(s), Err(e) => e };
+        if let Ok(s) = self.resolve_from(Source::Web, id).await { return Ok(s); }
+        if let Ok(s) = self.resolve_from(Source::Producer, id).await { return Ok(s); }
+        Err(first)
+    }
     pub async fn resolve_from(&self, source: Source, id: &str) -> anyhow::Result<Resolved> {
         let file = |s: innertube::Stream, ua| Resolved { source, media: Media::File { url: s.url, size: s.size }, duration_ms: s.duration_ms, loudness_db: s.loudness_db, ua };
         match source {

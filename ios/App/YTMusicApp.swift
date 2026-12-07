@@ -6,6 +6,7 @@ import WebKit
 final class AppState {
     let service: YtmService
     let player: PlayerManager
+    let downloads: DownloadManager
     var signedIn = false
     var account: FfiAccount?
     var authRevision = 0
@@ -16,6 +17,7 @@ final class AppState {
         let service = YtmService()
         self.service = service
         self.player = PlayerManager(service: service)
+        self.downloads = DownloadManager(service: service)
     }
 
     func refreshAccount() async {
@@ -69,7 +71,9 @@ struct YTMusicApp: App {
             RootTabView()
                 .environment(state)
                 .environment(state.player)
+                .environment(state.downloads)
                 .task { await state.refreshAccount() }
+                .task { await state.downloads.load() }
         }
     }
 }

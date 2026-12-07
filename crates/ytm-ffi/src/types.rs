@@ -1,12 +1,12 @@
 use ytm_rs::{backend, lyrics, model, ytm};
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct FfiLink { pub name: String, pub id: Option<String> }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct FfiThumb { pub url: String, pub width: u32, pub height: u32 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct FfiTrack {
     pub id: String,
     pub title: String,
@@ -21,6 +21,9 @@ pub struct FfiTrack {
     pub explicit: bool,
     pub stands_for: Option<String>,
 }
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct FfiDownloadedTrack { pub track: FfiTrack, pub file_path: String, pub artwork_path: Option<String>, pub size_bytes: u64, pub downloaded_at_unix: u64, pub duration_ms: u64 }
 
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum FfiTarget { Song { track: FfiTrack }, Album { id: String }, Playlist { id: String }, Artist { id: String } }
@@ -61,13 +64,13 @@ pub struct FfiArtistPage { pub id: String, pub name: String, pub banner: Vec<Ffi
 pub struct FfiLibrary { pub playlists: Vec<FfiCard>, pub albums: Vec<FfiCard>, pub artists: Vec<FfiCard> }
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiPlaybackStream { pub url: String, pub duration_ms: u64, pub size: Option<u64>, pub content_type: String, pub loudness_db: Option<f32> }
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct FfiLyricPart { pub start_ms: i32, pub duration_ms: i32, pub text: String, pub background: bool }
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct FfiLyricLine { pub start_ms: i32, pub duration_ms: i32, pub text: String, pub instrumental: bool, pub parts: Vec<FfiLyricPart>, pub agent: Option<String>, pub romanization: Option<String> }
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum FfiLyricsSync { None, Line, Word }
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct FfiLyrics { pub lines: Vec<FfiLyricLine>, pub sync: FfiLyricsSync, pub provider: Option<String>, pub language: Option<String>, pub songwriters: Vec<String> }
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiAccount { pub name: Option<String>, pub photo_url: Option<String> }

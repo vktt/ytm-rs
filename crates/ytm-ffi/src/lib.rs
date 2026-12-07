@@ -2,6 +2,7 @@
 mod playback;
 mod proxy;
 mod types;
+mod downloads;
 pub use types::*;
 
 use std::{path::PathBuf, sync::Arc};
@@ -24,6 +25,7 @@ pub struct YtmCore {
     proxy: Arc<proxy::Proxy>,
     resolver: Arc<Resolver>,
     lyrics: lyrics::Client,
+    downloads: downloads::Downloads,
     channels: std::sync::Mutex<Option<(u64, Vec<Option<String>>)>>,
 }
 
@@ -41,7 +43,8 @@ impl YtmCore {
             let resolver = Arc::new(Resolver { api: api.clone(), http: http.clone(), solver: ytm_rs::jsc::Solver::new(&dir) });
             let proxy = runtime.block_on(proxy::Proxy::start(resolver.clone()))?;
             let lyrics = lyrics::Client::new(http, &dir);
-            Ok(Arc::new(YtmCore { runtime, api, proxy, resolver, lyrics, channels: std::sync::Mutex::new(None) }))
+            let downloads = downloads::Downloads::new(&dir)?;
+            Ok(Arc::new(YtmCore { runtime, api, proxy, resolver, lyrics, downloads, channels: std::sync::Mutex::new(None) }))
         }
         create(data_dir).map_err(Into::into)
     }
@@ -119,13 +122,13 @@ impl YtmCore {
         Ok(self.playback_stream(video_id, stream))
     }
     pub fn release_stream(&self, url: String) { self.proxy.release(&url); }
+    pub fn download_track(&self, track: FfiTrack) -> Result<FfiDownloadedTrack, YtmError> { self.downloads.download(self, track).map_err(Into::into) }
+    pub fn list_downloads(&self) -> Result<Vec<FfiDownloadedTrack>, YtmError> { self.downloads.list().map_err(Into::into) }
+    pub fn downloaded_track(&self, video_id: String) -> Result<Option<FfiDownloadedTrack>, YtmError> { self.downloads.find(&video_id).map_err(Into::into) }
+    pub fn delete_download(&self, video_id: String) -> Result<(), YtmError> { self.downloads.delete(&video_id).map_err(Into::into) }
+    pub fn offline_lyrics(&self, video_id: String) -> Result<Option<FfiLyrics>, YtmError> { self.downloads.lyrics(&video_id).map_err(Into::into) }
     pub fn lyrics(&self, track: FfiTrack) -> Result<FfiLyrics, YtmError> {
-        let track: model::Track = track.into();
-        let (bare_song, main_artist) = ytm::lyrics_names(&track);
-        let artist = track.artist_line();
-        let query = lyrics::Query { video_id: &track.id, song: &track.title, artist: &artist, album: track.album.as_ref().map(|a| a.name.as_str()), duration: track.duration, bare_song: &bare_song, main_artist: &main_artist };
-        let set = self.runtime.block_on(self.lyrics.fetch(&query, ytm::lyrics(&self.api, &track.id)))?;
-        Ok(set.sources.into_iter().find(lyrics::usable).map(Into::into).unwrap_or(FfiLyrics { lines: vec![], sync: FfiLyricsSync::None, provider: None, language: None, songwriters: vec![] }))
+        Ok(self.runtime.block_on(self.fetch_lyrics(track))?)
     }
     pub fn set_like(&self, video_id: String, liked: bool) -> Result<(), YtmError> { self.runtime.block_on(ytm::set_like(&self.api, &video_id, liked))?; Ok(()) }
 }
@@ -135,6 +138,14 @@ fn ffi_channels(list: Vec<ytm::Channel>, current: Option<String>) -> Vec<FfiChan
 }
 
 impl YtmCore {
+    async fn fetch_lyrics(&self, track: FfiTrack) -> anyhow::Result<FfiLyrics> {
+        let track: model::Track = track.into();
+        let (bare_song, main_artist) = ytm::lyrics_names(&track);
+        let artist = track.artist_line();
+        let query = lyrics::Query { video_id: &track.id, song: &track.title, artist: &artist, album: track.album.as_ref().map(|a| a.name.as_str()), duration: track.duration, bare_song: &bare_song, main_artist: &main_artist };
+        let set = self.lyrics.fetch(&query, ytm::lyrics(&self.api, &track.id)).await?;
+        Ok(set.sources.into_iter().find(lyrics::usable).map(Into::into).unwrap_or(FfiLyrics { lines: vec![], sync: FfiLyricsSync::None, provider: None, language: None, songwriters: vec![] }))
+    }
     fn playback_stream(&self, video_id: String, stream: playback::Resolved) -> FfiPlaybackStream {
         let (size, content_type) = match &stream.media { Media::File { size, .. } => (Some(*size), "audio/mp4"), Media::Hls { .. } => (None, "application/vnd.apple.mpegurl") };
         FfiPlaybackStream { url: self.proxy.register(video_id, stream.clone()), duration_ms: stream.duration_ms, size, content_type: content_type.into(), loudness_db: stream.loudness_db }

@@ -2,14 +2,15 @@ import SwiftUI
 
 struct LibraryView: View {
     @Environment(AppState.self) private var state
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(PlayerManager.self) private var player
     @State private var library: FfiLibrary?
     @State private var history: [FfiTrack] = []
     @State private var error: String?
     @State private var showSignIn = false
     @State private var showChannels = false
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+        List {
                 HStack {
                     ArtworkImage(url: state.channels.first(where: { $0.isSelected })?.avatarUrl ?? state.account?.photoUrl, size: 52, round: true)
                     VStack(alignment: .leading) {
@@ -19,10 +20,28 @@ struct LibraryView: View {
                     Spacer()
                     if state.signedIn { Button("Sign Out") { Task { await state.signOut() } } }
                     else { Button("Sign In") { showSignIn = true }.buttonStyle(.borderedProminent) }
-                }.padding(.horizontal)
+                }
                 if state.signedIn {
                     Button("Switch account / channel") { Task { await state.refreshChannels(); showChannels = true } }
-                        .padding(.horizontal)
+                }
+                Section {
+                    if downloads.downloads.isEmpty {
+                        Text("No downloaded songs yet").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(downloads.downloads.indices, id: \.self) { index in
+                            let tracks = downloads.downloads.map(\.track)
+                            TrackRow(track: tracks[index]) { player.play(tracks: tracks, startAt: index) }
+                                .swipeActions {
+                                    Button("Remove", role: .destructive) { Task { await downloads.delete(videoId: tracks[index].id) } }
+                                }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Downloads")
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: downloads.totalStorageBytes), countStyle: .file))
+                    }
                 }
                 if let library, state.signedIn {
                     CardShelf(title: "Playlists", cards: library.playlists)
@@ -33,10 +52,9 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("History").font(.title2.bold())
                         TrackList(tracks: history)
-                    }.padding(.horizontal)
+                    }
                 }
                 if let error { ErrorNotice(message: error) }
-            }.padding(.vertical)
         }
         .navigationTitle("Library")
         .sheet(isPresented: $showSignIn) { SignInView() }

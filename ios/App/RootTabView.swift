@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootTabView: View {
     @Environment(PlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
     @State private var showPlayer = false
     var body: some View {
         TabView {
@@ -14,6 +15,9 @@ struct RootTabView: View {
         .alert("Playback Error", isPresented: Binding(get: { player.errorMessage != nil }, set: { if !$0 { player.errorMessage = nil } })) {
             Button("OK", role: .cancel) { player.errorMessage = nil }
         } message: { Text(player.errorMessage ?? "") }
+        .alert("Download Error", isPresented: Binding(get: { downloads.errorMessage != nil }, set: { if !$0 { downloads.errorMessage = nil } })) {
+            Button("OK", role: .cancel) { downloads.errorMessage = nil }
+        } message: { Text(downloads.errorMessage ?? "") }
     }
 }
 
@@ -35,11 +39,12 @@ struct MiniPlayerBar: View {
     let track: FfiTrack
     let open: () -> Void
     @Environment(PlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
     var body: some View {
         HStack(spacing: 12) {
             Button(action: open) {
                 HStack(spacing: 10) {
-                    ArtworkImage(url: track.artworkURL, size: 44)
+                    ArtworkImage(url: downloads.artworkURL(for: track), size: 44)
                     VStack(alignment: .leading) {
                         Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                         Text(track.artistText).font(.caption).foregroundStyle(.secondary).lineLimit(1)

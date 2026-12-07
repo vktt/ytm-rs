@@ -21,6 +21,7 @@ extension FfiCollection: @unchecked Sendable {}
 extension FfiArtistPage: @unchecked Sendable {}
 extension FfiLibrary: @unchecked Sendable {}
 extension FfiPlaybackStream: @unchecked Sendable {}
+extension FfiDownloadedTrack: @unchecked Sendable {}
 extension FfiLyricPart: @unchecked Sendable {}
 extension FfiLyricLine: @unchecked Sendable {}
 extension FfiLyricsSync: @unchecked Sendable {}
@@ -64,6 +65,11 @@ final class YtmService: Sendable {
     func resolveStream(videoId: String) async throws -> FfiPlaybackStream { try await call { try $0.resolveStream(videoId: videoId) } }
     func resolveStreamFallback(videoId: String) async throws -> FfiPlaybackStream { try await call { try $0.resolveStreamFallback(videoId: videoId) } }
     func releaseStream(url: String) async throws { try await call { $0.releaseStream(url: url) } }
+    func downloadTrack(track: FfiTrack) async throws -> FfiDownloadedTrack { try await call { try $0.downloadTrack(track: track) } }
+    func listDownloads() async throws -> [FfiDownloadedTrack] { try await call { try $0.listDownloads() } }
+    func downloadedTrack(videoId: String) async throws -> FfiDownloadedTrack? { try await call { try $0.downloadedTrack(videoId: videoId) } }
+    func deleteDownload(videoId: String) async throws { try await call { try $0.deleteDownload(videoId: videoId) } }
+    func offlineLyrics(videoId: String) async throws -> FfiLyrics? { try await call { try $0.offlineLyrics(videoId: videoId) } }
     func lyrics(track: FfiTrack) async throws -> FfiLyrics { try await call { try $0.lyrics(track: track) } }
     func setLike(videoId: String, liked: Bool) async throws { try await call { try $0.setLike(videoId: videoId, liked: liked) } }
 }

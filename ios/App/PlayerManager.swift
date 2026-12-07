@@ -138,7 +138,8 @@ final class PlayerManager {
         player.currentItem?.cancelPendingSeeks()
         if !resolving, player.currentItem != nil {
             let token = UUID(); pendingSeek = token
-            player.seek(to: CMTime(seconds: bounded, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
+            player.seek(to: CMTime(seconds: bounded, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.pendingSeek == token else { return }
                     self.pendingSeek = nil
@@ -193,7 +194,9 @@ final class PlayerManager {
         let token = generation
         lyricsTask = Task {
             do {
-                let result = try await service.lyrics(track: track)
+                let cached = try? await service.offlineLyrics(videoId: track.id)
+                let result: FfiLyrics
+                if let cached { result = cached } else { result = try await service.lyrics(track: track) }
                 guard token == generation, !Task.isCancelled else { return }
                 lyrics = result
             } catch {
@@ -225,14 +228,6 @@ final class PlayerManager {
         wantsPlayback = true; isPlaying = true; currentTime = 0; duration = Double(track.duration ?? 0); recoveryAttempted = false
         lyrics = nil; lyricsLoading = false; lyricsError = nil; liked = false; artwork = nil; errorMessage = nil
         updateNowPlaying()
-        if let urlString = track.thumbs.last?.url, let url = URL(string: urlString) {
-            artworkTask = Task {
-                guard let (data, _) = try? await URLSession.shared.data(from: url),
-                      !Task.isCancelled, token == generation, let image = UIImage(data: data) else { return }
-                artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                updateNowPlaying()
-            }
-        }
         resolve(track: track, token: token, fallback: false)
     }
 
@@ -252,18 +247,35 @@ final class PlayerManager {
         resolving = true
         loadTask = Task { [self] in
             do {
-                let stream = try await (fallback ? service.resolveStreamFallback(videoId: track.id) : service.resolveStream(videoId: track.id))
+                let saved = fallback ? nil : try? await service.downloadedTrack(videoId: track.id)
+                let local = saved.flatMap { FileManager.default.fileExists(atPath: $0.filePath) ? $0 : nil }
+                let stream: FfiPlaybackStream?
+                if local != nil { stream = nil }
+                else { stream = try await (fallback ? service.resolveStreamFallback(videoId: track.id) : service.resolveStream(videoId: track.id)) }
                 guard !Task.isCancelled, token == generation else {
-                    Task.detached { [service] in try? await service.releaseStream(url: stream.url) }
+                    if let stream { Task.detached { [service] in try? await service.releaseStream(url: stream.url) } }
                     return
                 }
                 loadTask = nil
-                guard let url = URL(string: stream.url), url.host == "127.0.0.1" || url.host == "localhost" else {
+                let url: URL
+                if let local {
+                    url = URL(fileURLWithPath: local.filePath)
+                    duration = Double(local.durationMs) / 1000
+                    if let path = local.artworkPath, let image = UIImage(contentsOfFile: path) {
+                        artworkTask?.cancel()
+                        artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                    }
+                } else if let stream, let remote = URL(string: stream.url), remote.host == "127.0.0.1" || remote.host == "localhost" {
+                    url = remote
+                    duration = Double(stream.durationMs) / 1000
+                    streamURL = stream.url
+                    loadArtwork(track: track, token: token)
+                } else {
+                    if let stream { Task.detached { [service] in try? await service.releaseStream(url: stream.url) } }
                     resolving = false; pause(); errorMessage = "The playback URL is invalid."; return
                 }
-                duration = Double(stream.durationMs) / 1000
                 let item = AVPlayerItem(url: url)
-                streamURL = stream.url
+                item.preferredForwardBufferDuration = 30
                 itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
                     guard item.status == .failed else { return }
                     let message = item.error?.localizedDescription ?? "The stream could not be played."
@@ -278,6 +290,17 @@ final class PlayerManager {
                 if wantsPlayback { resume() } else { updateNowPlaying() }
                 if position > 0 { seek(to: position) }
             } catch { if !Task.isCancelled && token == generation { loadTask = nil; resolving = false; pause(); errorMessage = error.localizedDescription + " Try playing the track again." } }
+        }
+    }
+
+    private func loadArtwork(track: FfiTrack, token: UUID) {
+        guard let urlString = track.thumbs.last?.url, let url = URL(string: urlString) else { return }
+        artworkTask?.cancel()
+        artworkTask = Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  !Task.isCancelled, token == generation, let image = UIImage(data: data) else { return }
+            artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            updateNowPlaying()
         }
     }
 

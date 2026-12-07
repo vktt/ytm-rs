@@ -1,14 +1,15 @@
 use std::{collections::HashMap, sync::{Arc, RwLock, atomic::{AtomicBool, AtomicU16, Ordering}}};
 use axum::{body::{Body, Bytes}, extract::{Path, State}, http::{header, HeaderMap, Method, Response, StatusCode}, routing::get, Router};
 use futures_util::{Stream, StreamExt};
-use tokio::sync::{Mutex, OnceCell, Semaphore};
+use tokio::sync::{Mutex, OnceCell, Semaphore, watch};
 use crate::playback::{Media, Resolved, Resolver};
 
 const FIRST: u64 = 64 * 1024;
 const BLOCK: u64 = 256 * 1024;
 const CACHE_BLOCKS: usize = 160;
+const EAGER_LIMIT: u64 = 32 * 1024 * 1024;
 
-struct Entry { video_id: String, resolved: Mutex<Resolved>, blocks: Mutex<HashMap<u64, Arc<OnceCell<Bytes>>>>, prefetch: Arc<Semaphore> }
+struct Entry { video_id: String, resolved: Mutex<Resolved>, blocks: Mutex<HashMap<u64, Arc<OnceCell<Bytes>>>>, prefetch: Arc<Semaphore>, eager_started: AtomicBool, canceled: watch::Sender<bool> }
 pub struct Proxy { entries: RwLock<HashMap<String, Arc<Entry>>>, resolver: Arc<Resolver>, port: AtomicU16, alive: AtomicBool, restart: Mutex<()>, #[cfg(test)] refresh: std::sync::Mutex<Option<Resolved>> }
 
 impl Proxy {
@@ -37,16 +38,15 @@ impl Proxy {
     pub fn register(&self, video_id: String, resolved: Resolved) -> String {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let extension = match resolved.media { Media::File { .. } => "m4a", Media::Hls { .. } => "m3u8" };
-        self.entries.write().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Arc::new(Entry { video_id, resolved: Mutex::new(resolved), blocks: Mutex::new(HashMap::new()), prefetch: Arc::new(Semaphore::new(3)) }));
+        self.entries.write().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Arc::new(Entry { video_id, resolved: Mutex::new(resolved), blocks: Mutex::new(HashMap::new()), prefetch: Arc::new(Semaphore::new(3)), eager_started: AtomicBool::new(false), canceled: watch::channel(false).0 }));
         format!("http://127.0.0.1:{}/stream/{id}.{extension}", self.port.load(Ordering::Acquire))
     }
     pub fn release(&self, url: &str) {
         if let Ok(url) = reqwest::Url::parse(url)
             && url.host_str() == Some("127.0.0.1")
             && let Some(name) = url.path().strip_prefix("/stream/")
-            && let Some((id, _)) = name.rsplit_once('.') {
-            self.entries.write().unwrap_or_else(|e| e.into_inner()).remove(id);
-        }
+            && let Some((id, _)) = name.rsplit_once('.')
+            && let Some(entry) = self.entries.write().unwrap_or_else(|e| e.into_inner()).remove(id) { entry.canceled.send_replace(true); }
     }
     fn find(&self, id: &str) -> Option<Arc<Entry>> { self.entries.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned() }
 }
@@ -80,6 +80,7 @@ async fn serve(State(proxy): State<Arc<Proxy>>, Path(name): Path<String>, method
                 let out = Response::builder().status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_TYPE, format!("multipart/byteranges; boundary={boundary}")).header(header::ACCEPT_RANGES, "bytes").header(header::CONTENT_LENGTH, length);
                 if method == Method::HEAD { return out.body(Body::empty()).unwrap(); }
                 let first = match cached_block(proxy.clone(), entry.clone(), block_of(parts[0].1), *size).await { Ok(data) => data, Err(code) => return status(code) };
+                start_eager_prefetch(proxy.clone(), entry.clone(), *size);
                 let mut streams = Vec::new();
                 let mut first = Some(first);
                 for (prefix, start, end) in parts {
@@ -101,6 +102,7 @@ async fn serve(State(proxy): State<Arc<Proxy>>, Path(name): Path<String>, method
                 Ok(data) => data,
                 Err(code) => return status(code),
             };
+            start_eager_prefetch(proxy.clone(), entry.clone(), *size);
             let mut out = Response::builder().header(header::CONTENT_TYPE, "audio/mp4").header(header::ACCEPT_RANGES, "bytes").header(header::CONTENT_LENGTH, end - start + 1);
             out = if bound.is_some() { out.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")) } else { out.status(StatusCode::OK) };
             out.body(Body::from_stream(range_stream(proxy, entry, start, end, *size, Some(first)))).unwrap()
@@ -122,6 +124,20 @@ async fn serve(State(proxy): State<Arc<Proxy>>, Path(name): Path<String>, method
 fn block_start(index: u64) -> u64 { if index == 0 { 0 } else { FIRST + (index - 1) * BLOCK } }
 fn block_of(pos: u64) -> u64 { if pos < FIRST { 0 } else { 1 + (pos - FIRST) / BLOCK } }
 
+fn start_eager_prefetch(proxy: Arc<Proxy>, entry: Arc<Entry>, size: u64) {
+    if size > EAGER_LIMIT || size == 0 || entry.eager_started.swap(true, Ordering::AcqRel) { return; }
+    let mut canceled = entry.canceled.subscribe();
+    tokio::spawn(async move {
+        if *canceled.borrow() { return; }
+        let blocks = 0..=block_of(size - 1);
+        let work = futures_util::stream::iter(blocks).for_each_concurrent(4, |index| {
+            let (proxy, entry) = (proxy.clone(), entry.clone());
+            async move { let _ = cached_block(proxy, entry, index, size).await; }
+        });
+        tokio::select! { _ = work => {}, _ = canceled.changed() => {} }
+    });
+}
+
 fn byte_ranges(s: &str, size: u64) -> Option<Vec<(u64, u64)>> {
     let items: Vec<_> = s.strip_prefix("bytes=")?.split(',').collect();
     if items.len() > 16 { return None; }
@@ -142,10 +158,16 @@ fn range_stream(proxy: Arc<Proxy>, entry: Arc<Entry>, start: u64, end: u64, size
         match block {
             Ok(data) => {
                 for next in (idx + 1)..=(idx + 3) {
+                    if size <= EAGER_LIMIT || *entry.canceled.borrow() { break; }
                     if block_start(next) >= size { break; }
                     let Ok(permit) = entry.prefetch.clone().try_acquire_owned() else { break };
                     let (proxy, entry) = (proxy.clone(), entry.clone());
-                    tokio::spawn(async move { let _permit = permit; let _ = cached_block(proxy, entry, next, size).await; });
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let mut canceled = entry.canceled.subscribe();
+                        if *canceled.borrow() { return; }
+                        tokio::select! { _ = cached_block(proxy, entry, next, size) => {}, _ = canceled.changed() => {} }
+                    });
                 }
                 let offset = (pos - block_start(idx)) as usize;
                 let len = (end - pos + 1).min((data.len() - offset) as u64) as usize;
@@ -500,6 +522,81 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(count.load(Ordering::SeqCst), before, "a cached seek must not fetch upstream");
         proxy.release(&url);
+        assert_eq!(client.get(url).send().await.unwrap().status(), 404);
+    }
+
+    #[tokio::test]
+    async fn eager_prefetch_populates_every_block_for_repeated_seeks() {
+        const SIZE: u64 = FIRST + 9 * BLOCK + 100;
+        let count = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = Router::new().route("/file", get(|State(count): State<Arc<AtomicUsize>>, headers: HeaderMap| async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            let (start, end) = byte_range(headers[header::RANGE].to_str().unwrap(), SIZE).unwrap();
+            let data = vec![(start % 251) as u8; (end - start + 1) as usize];
+            Response::builder().status(206).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{SIZE}")).header(header::CONTENT_LENGTH, data.len()).body(Body::from(data)).unwrap()
+        })).with_state(count.clone());
+        tokio::spawn(async move { let _ = axum::serve(listener, router).await; });
+        let (proxy, _, _, client) = setup().await;
+        let mut resolved = file(format!("http://127.0.0.1:{port}/file"));
+        resolved.media = Media::File { url: format!("http://127.0.0.1:{port}/file"), size: SIZE };
+        let url = proxy.register("song".into(), resolved);
+        client.get(&url).header(header::RANGE, "bytes=0-10").send().await.unwrap().bytes().await.unwrap();
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        let id = parsed.path().strip_prefix("/stream/").unwrap().strip_suffix(".m4a").unwrap();
+        let entry = proxy.find(id).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let blocks = entry.blocks.lock().await;
+                if blocks.len() == (block_of(SIZE - 1) + 1) as usize && blocks.values().all(|slot| slot.get().is_some()) { break; }
+                drop(blocks);
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        let before = count.load(Ordering::SeqCst);
+        tokio::time::timeout(std::time::Duration::from_millis(5), async {
+            for index in [9, 2, 8, 1, 0, 9] {
+                let data = cached_block(proxy.clone(), entry.clone(), index, SIZE).await.unwrap();
+                assert_eq!(data[0], (block_start(index) % 251) as u8);
+            }
+        }).await.expect("cached blocks should not wait for the network");
+        assert_eq!(count.load(Ordering::SeqCst), before);
+        proxy.release(&url);
+    }
+
+    #[tokio::test]
+    async fn release_cancels_prefetch_and_foreground_bypasses_its_workers() {
+        const SIZE: u64 = FIRST + 12 * BLOCK;
+        let count = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Semaphore::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = Router::new().route("/file", get(|State((count, gate)): State<(Arc<AtomicUsize>, Arc<Semaphore>)>, headers: HeaderMap| async move {
+            let (start, end) = byte_range(headers[header::RANGE].to_str().unwrap(), SIZE).unwrap();
+            count.fetch_add(1, Ordering::SeqCst);
+            if start != 0 && start != block_start(10) { gate.acquire().await.unwrap().forget(); }
+            let data = vec![0u8; (end - start + 1) as usize];
+            Response::builder().status(206).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{SIZE}")).header(header::CONTENT_LENGTH, data.len()).body(Body::from(data)).unwrap()
+        })).with_state((count.clone(), gate.clone()));
+        tokio::spawn(async move { let _ = axum::serve(listener, router).await; });
+        let (proxy, _, _, client) = setup().await;
+        let mut resolved = file(format!("http://127.0.0.1:{port}/file"));
+        resolved.media = Media::File { url: format!("http://127.0.0.1:{port}/file"), size: SIZE };
+        let url = proxy.register("song".into(), resolved);
+        client.get(&url).header(header::RANGE, "bytes=0-1").send().await.unwrap().bytes().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while count.load(Ordering::SeqCst) < 5 { tokio::time::sleep(std::time::Duration::from_millis(5)).await; }
+        }).await.unwrap();
+        let position = block_start(10);
+        let response = tokio::time::timeout(std::time::Duration::from_secs(1), client.get(&url).header(header::RANGE, format!("bytes={position}-{position}")).send()).await.unwrap().unwrap();
+        assert_eq!(response.bytes().await.unwrap().len(), 1);
+        proxy.release(&url);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let before = count.load(Ordering::SeqCst);
+        gate.add_permits(20);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(count.load(Ordering::SeqCst), before, "release must stop scheduling prefetch");
         assert_eq!(client.get(url).send().await.unwrap().status(), 404);
     }
 }

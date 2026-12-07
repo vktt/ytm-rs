@@ -3,6 +3,7 @@ import AVKit
 
 struct NowPlayingView: View {
     @Environment(PlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     @State private var section = 0
     @State private var scrubbing = false
@@ -13,7 +14,7 @@ struct NowPlayingView: View {
                 if let track = player.currentTrack {
                     VStack(spacing: 20) {
                         GeometryReader { geometry in
-                            ArtworkImage(url: track.artworkURL, size: min(geometry.size.width, 340))
+                            ArtworkImage(url: downloads.artworkURL(for: track), size: min(geometry.size.width, 340))
                                 .frame(maxWidth: .infinity)
                         }.frame(height: min(UIScreen.main.bounds.width - 40, 340))
                         HStack {
@@ -49,7 +50,19 @@ struct NowPlayingView: View {
                                     .foregroundStyle(player.repeatMode == .off ? .primary : Color.accentColor)
                             }.accessibilityLabel("Repeat: \(repeatLabel)")
                         }.font(.title3)
-                        AirPlayPicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
+                        HStack(spacing: 24) {
+                            AirPlayPicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
+                            if downloads.activeDownloads.contains(track.id) { ProgressView().frame(width: 44, height: 44) }
+                            else {
+                                Button {
+                                    Task {
+                                        if downloads.downloadedIds.contains(track.id) { await downloads.delete(videoId: track.id) }
+                                        else { await downloads.download(track) }
+                                    }
+                                } label: { Image(systemName: downloads.downloadedIds.contains(track.id) ? "arrow.down.circle.fill" : "arrow.down.circle").font(.title2).frame(width: 44, height: 44) }
+                                    .accessibilityLabel(downloads.downloadedIds.contains(track.id) ? "Remove Download" : "Download")
+                            }
+                        }
                         Picker("Details", selection: $section) {
                             Text("Up Next").tag(0)
                             Text("Synced Lyrics").tag(1)
