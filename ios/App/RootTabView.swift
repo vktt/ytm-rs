@@ -8,7 +8,7 @@ struct RootTabView: View {
         TabView {
             NavigationStack { HomeView() }.miniPlayer { showPlayer = true }.tabItem { Label("Home", systemImage: "house") }
             NavigationStack { ExploreView() }.miniPlayer { showPlayer = true }.tabItem { Label("Explore", systemImage: "safari") }
-            NavigationStack { SearchView() }.miniPlayer { showPlayer = true }.tabItem { Label("Search", systemImage: "magnifyingglass") }
+            NavigationStack { SearchView(openPlayer: { showPlayer = true }) }.tabItem { Label("Search", systemImage: "magnifyingglass") }
             NavigationStack { LibraryView() }.miniPlayer { showPlayer = true }.tabItem { Label("Library", systemImage: "books.vertical") }
         }
         .fullScreenCover(isPresented: $showPlayer) { NowPlayingView() }

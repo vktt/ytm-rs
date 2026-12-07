@@ -1,7 +1,9 @@
 import SwiftUI
 
 struct SearchView: View {
+    var openPlayer: () -> Void = {}
     @Environment(AppState.self) private var state
+    @Environment(PlayerManager.self) private var player
     @State private var query = ""
     @State private var suggestions: [String] = []
     @State private var results: FfiSearchResults?
@@ -44,20 +46,29 @@ struct SearchView: View {
             }.padding(.vertical)
         }
         .navigationTitle("Search")
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Songs, albums, artists, playlists", text: $query)
-                    .focused($focused).submitLabel(.search).onSubmit { search() }
-                    .autocorrectionDisabled()
-                if !query.isEmpty {
-                    Button { query = ""; results = nil; searchTask?.cancel(); loading = false } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }.accessibilityLabel("Clear search")
+        .safeAreaInset(edge: .bottom, spacing: 8) {
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Songs, albums, artists, playlists", text: $query)
+                        .focused($focused).submitLabel(.search).onSubmit { search() }
+                        .autocorrectionDisabled()
+                    if !query.isEmpty {
+                        Button { query = ""; results = nil; searchTask?.cancel(); loading = false } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }.accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .glassSurface(in: Capsule())
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
+                .padding(.horizontal, 16)
+                .padding(.bottom, player.currentTrack == nil ? 8 : 0)
+
+                if let track = player.currentTrack {
+                    MiniPlayerBar(track: track, open: openPlayer)
                 }
             }
-            .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-            .padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
         }
         .task(id: query) {
             let text = query.trimmingCharacters(in: .whitespacesAndNewlines)

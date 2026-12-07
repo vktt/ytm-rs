@@ -15,11 +15,8 @@ targets:
     sources:
       - path: App
         excludes: [Info.plist]
-      - path: Shared
       - path: Generated/ytm_ffi.swift
     dependencies:
-      - target: YTMusicWidgets
-        embed: true
       - framework: Frameworks/YtmFfi.xcframework
         embed: false
       - sdk: AVFoundation.framework
@@ -39,23 +36,3 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-  YTMusicWidgets:
-    type: app-extension
-    platform: iOS
-    configFiles:
-      Debug: Config/Local.xcconfig
-      Release: Config/Local.xcconfig
-    sources:
-      - path: WidgetExtension
-        excludes: [Info.plist]
-      - path: Shared
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: cc.tomar.ytm-rs.widgets
-        PRODUCT_NAME: YTMusicWidgets
-        INFOPLIST_FILE: WidgetExtension/Info.plist
-        SWIFT_VERSION: "5.0"
-        TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_STYLE: Automatic
-        SKIP_INSTALL: YES
-        APPLICATION_EXTENSION_API_ONLY: YES

@@ -10,7 +10,6 @@ final class PlayerManager {
 
     let service: YtmService
     private let player = AVPlayer()
-    private let liveActivity = LiveActivityController()
     private var timeObserver: Any?
     private var observers: [NSObjectProtocol] = []
     private var loadTask: Task<Void, Never>?
@@ -127,7 +126,6 @@ final class PlayerManager {
         })
         restorePlaybackState()
         configureRemoteCommands()
-        liveActivity.sync(track: nil, isPlaying: false, elapsed: 0, duration: 0, service: service)
     }
 
     func play(tracks: [FfiTrack], startAt: Int = 0, offlineOnly: Bool = false) {
@@ -517,7 +515,6 @@ final class PlayerManager {
     }
 
     private func updateNowPlaying() {
-        liveActivity.sync(track: currentTrack, isPlaying: isPlaying, elapsed: currentTime, duration: duration, service: service, offlineOnly: offlineQueue)
         guard let track = currentTrack else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
         var info: [String: Any] = [MPMediaItemPropertyTitle: track.title,
                                    MPMediaItemPropertyArtist: track.artists.map(\.name).joined(separator: ", "),
