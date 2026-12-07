@@ -9,6 +9,7 @@ struct LibraryView: View {
     @State private var error: String?
     @State private var showSignIn = false
     @State private var showChannels = false
+    @State private var showGestures = false
     var body: some View {
         List {
                 HStack {
@@ -23,6 +24,9 @@ struct LibraryView: View {
                 }
                 if state.signedIn {
                     Button("Switch account / channel") { Task { await state.refreshChannels(); showChannels = true } }
+                }
+                Section {
+                    Button { showGestures = true } label: { Label("Gestures", systemImage: "hand.draw") }
                 }
                 Section {
                     if downloads.downloads.isEmpty {
@@ -59,6 +63,7 @@ struct LibraryView: View {
         .navigationTitle("Library")
         .sheet(isPresented: $showSignIn) { SignInView() }
         .sheet(isPresented: $showChannels) { ChannelPicker() }
+        .sheet(isPresented: $showGestures) { GestureSettingsView() }
         .refreshable { await load() }
         .task(id: state.authRevision) { await load() }
         .alert("Account Error", isPresented: Binding(get: { state.errorMessage != nil }, set: { if !$0 { state.errorMessage = nil } })) {
@@ -72,5 +77,45 @@ struct LibraryView: View {
         library = nil; history = []
         do { let nextLibrary = try await state.service.library(); let nextHistory = try await state.service.history(); guard !Task.isCancelled else { return }; library = nextLibrary; history = nextHistory; error = nil }
         catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+}
+
+private struct GestureSettingsView: View {
+    @Environment(SwipePreferences.self) private var preferences
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        @Bindable var preferences = preferences
+        NavigationStack {
+            Form {
+                Section {
+                    preview("Swipe Right", action: preferences.swipeRight, symbol: "arrow.right")
+                    Picker("Swipe Right", selection: $preferences.swipeRight) {
+                        ForEach(SwipeAction.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                Section {
+                    preview("Swipe Left", action: preferences.swipeLeft, symbol: "arrow.left")
+                    Picker("Swipe Left", selection: $preferences.swipeLeft) {
+                        ForEach(SwipeAction.allCases) { Text($0.title).tag($0) }
+                    }
+                } footer: {
+                    Text("In Downloads, swipe left to remove a download.")
+                }
+            }
+            .navigationTitle("Gestures")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+
+    private func preview(_ title: String, action: SwipeAction, symbol: String) -> some View {
+        HStack {
+            Label(title, systemImage: symbol).font(.subheadline)
+            Spacer()
+            Label(action.title, systemImage: action.symbol).font(.caption.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .foregroundStyle(action.color).background(action.color.opacity(0.12), in: Capsule())
+        }.padding(.vertical, 4)
     }
 }

@@ -52,19 +52,24 @@ struct MiniPlayerBar: View {
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
+            Button { UIImpactFeedbackGenerator(style: .light).impactOccurred(); player.toggleLike() } label: { Image(systemName: player.liked ? "heart.fill" : "heart") }
+                .accessibilityLabel(player.liked ? "Remove like" : "Like")
             Button { UIImpactFeedbackGenerator(style: .light).impactOccurred(); player.togglePlayback() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
                 .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
             Button { UIImpactFeedbackGenerator(style: .light).impactOccurred(); player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("Next")
         }
-        .padding(.horizontal).padding(.vertical, 8)
-        .background(.regularMaterial)
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .glassSurface(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        .padding(.horizontal, 16).padding(.bottom, 8)
         .contentShape(Rectangle())
         .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { value in
             let x = value.translation.width, y = value.translation.height
             if abs(x) > abs(y), abs(x) > 50 {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 if x < 0 { player.next() } else { player.previousTrack() }
-            } else if y < -40, abs(y) > abs(x) { open() }
+            } else if y < -40, abs(y) > abs(x) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); open() }
         })
     }
 }

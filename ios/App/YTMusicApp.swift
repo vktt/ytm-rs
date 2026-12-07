@@ -42,6 +42,7 @@ final class AppState {
     func switchChannel(_ channel: FfiChannel) async {
         do {
             try await service.switchChannel(pageId: channel.pageId)
+            player.clearLikes()
             authRevision += 1
             await refreshAccount()
             await refreshChannels()
@@ -52,6 +53,7 @@ final class AppState {
         do {
             try await service.clearSession()
             player.stop()
+            player.clearLikes()
             let store = WKWebsiteDataStore.default().httpCookieStore
             for cookie in await store.allCookies() {
                 let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -67,12 +69,14 @@ final class AppState {
 @main
 struct YTMusicApp: App {
     @State private var state = AppState.shared
+    @State private var swipePreferences = SwipePreferences()
     var body: some Scene {
         WindowGroup {
             RootTabView()
                 .environment(state)
                 .environment(state.player)
                 .environment(state.downloads)
+                .environment(swipePreferences)
                 .task { await state.refreshAccount() }
                 .task { await state.downloads.load() }
         }

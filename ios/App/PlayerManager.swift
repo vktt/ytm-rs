@@ -48,12 +48,17 @@ final class PlayerManager {
     private(set) var lyrics: FfiLyrics?
     private(set) var lyricsLoading = false
     private(set) var lyricsError: String?
-    private(set) var liked = false
+    private var likedTracks: [String: Bool] = [:]
+    private var pendingLikes: Set<String> = []
+    private var likesRevision = UUID()
+    private(set) var playbackFormat: String?
     private(set) var sleepTimer: SleepTimer = .off
     private(set) var sleepRemaining: TimeInterval = 0
     var errorMessage: String?
 
     var currentTrack: FfiTrack? { queue.indices.contains(currentIndex) ? queue[currentIndex] : nil }
+    var liked: Bool { currentTrack.map { isLiked($0) } ?? false }
+    func isLiked(_ track: FfiTrack) -> Bool { likedTracks[track.id] ?? false }
     var playbackID: UUID { generation }
     var activeLyricIndex: Int? {
         guard let lyrics, lyrics.sync != .none else { return nil }
@@ -218,7 +223,7 @@ final class PlayerManager {
         player.currentItem?.cancelPendingSeeks()
         generation = UUID(); loadTask = nil; radioTask = nil; itemObservation = nil; resolving = false; pendingSeek = nil
         pause(); player.replaceCurrentItem(with: nil); releaseStream()
-        queue = []; currentIndex = 0; currentTime = 0; duration = 0; lyrics = nil
+        queue = []; currentIndex = 0; currentTime = 0; duration = 0; lyrics = nil; playbackFormat = nil
         invalidatePrefetch(); setSleepTimer(.off); savePlaybackState()
         updateNowPlaying()
     }
@@ -245,13 +250,21 @@ final class PlayerManager {
 
     func toggleLike() {
         guard let track = currentTrack else { return }
-        let desired = !liked
-        let token = generation
+        toggleLike(track)
+    }
+
+    func toggleLike(_ track: FfiTrack) {
+        guard pendingLikes.insert(track.id).inserted else { return }
+        let desired = !isLiked(track)
+        let revision = likesRevision
         Task {
-            do { try await service.setLike(videoId: track.id, liked: desired); if token == generation { liked = desired } }
-            catch { if token == generation { errorMessage = error.localizedDescription } }
+            defer { if revision == likesRevision { pendingLikes.remove(track.id) } }
+            do { try await service.setLike(videoId: track.id, liked: desired); if revision == likesRevision { likedTracks[track.id] = desired } }
+            catch { if revision == likesRevision { errorMessage = error.localizedDescription } }
         }
     }
+
+    func clearLikes() { likesRevision = UUID(); likedTracks.removeAll(); pendingLikes.removeAll() }
 
     private func loadCurrent(position: Double = 0) {
         guard let track = currentTrack else { return }
@@ -265,7 +278,7 @@ final class PlayerManager {
         let token = generation
         player.pause(); player.replaceCurrentItem(with: nil); releaseStream()
         wantsPlayback = true; isPlaying = true; currentTime = position; duration = Double(track.duration ?? 0); recoveryAttempted = false
-        lyrics = nil; lyricsLoading = false; lyricsError = nil; liked = false; artwork = nil; errorMessage = nil
+        lyrics = nil; lyricsLoading = false; lyricsError = nil; playbackFormat = nil; artwork = nil; errorMessage = nil
         updateNowPlaying()
         scheduleSave()
         resolve(track: track, token: token, fallback: false, cached: cached)
@@ -278,7 +291,8 @@ final class PlayerManager {
         }
         recoveryAttempted = true
         stallTask?.cancel(); item.cancelPendingSeeks(); itemObservation = nil; pendingSeek = nil
-        player.pause(); player.replaceCurrentItem(with: nil); releaseStream()
+                player.pause(); player.replaceCurrentItem(with: nil); releaseStream()
+        playbackFormat = nil
         resolve(track: track, token: generation, fallback: true)
     }
 
@@ -319,6 +333,10 @@ final class PlayerManager {
                     resolving = false; pause(); errorMessage = "The playback URL is invalid."; return
                 }
                 let item = AVPlayerItem(url: url)
+                if url.isFileURL { playbackFormat = "Offline" }
+                else if url.pathExtension.lowercased() == "m4a" { playbackFormat = "AAC" }
+                else if url.pathExtension.lowercased() == "m3u8" { playbackFormat = "HLS" }
+                else { playbackFormat = nil }
                 item.preferredForwardBufferDuration = 30
                 itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
                     guard item.status == .failed else { return }

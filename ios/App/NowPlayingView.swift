@@ -24,6 +24,11 @@ struct NowPlayingView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(track.title).font(.title2.bold()).lineLimit(2)
                                 Text(track.artistText).foregroundStyle(.secondary).lineLimit(1)
+                                if let format = player.playbackFormat {
+                                    Text(format).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(.white.opacity(0.1), in: Capsule())
+                                }
                             }
                             Spacer()
                             Button { haptic(); player.toggleLike() } label: { Image(systemName: player.liked ? "heart.fill" : "heart") }
@@ -70,6 +75,19 @@ struct NowPlayingView: View {
                                     .accessibilityLabel(downloads.downloadedIds.contains(track.id) ? "Remove Download" : "Download")
                             }
                             sleepTimerMenu
+                        }
+                        if player.queue.indices.contains(player.currentIndex + 1) {
+                            let next = player.queue[player.currentIndex + 1]
+                            Button { haptic(); player.next() } label: {
+                                HStack(spacing: 8) {
+                                    Text("UP NEXT").font(.caption2.bold()).foregroundStyle(.secondary)
+                                    Text("\(next.title) · \(next.artistText)").font(.subheadline).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "forward.end.fill").font(.caption)
+                                }.padding(12).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .glassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .accessibilityLabel("Play up next: \(next.title), \(next.artistText)")
                         }
                         Picker("Details", selection: $section) {
                             Text("Up Next").tag(0)

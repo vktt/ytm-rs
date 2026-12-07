@@ -14,21 +14,14 @@ struct TrackRow: View {
     let action: () -> Void
     @Environment(PlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
-    @State private var showSwipeActions = false
+    @Environment(SwipePreferences.self) private var swipePreferences
+    @State private var revealedRight: Bool?
     @State private var destination: TrackDestination?
 
     var body: some View {
         HStack(spacing: 0) {
-            if showSwipeActions && !usesListSwipeActions {
-                Button { player.playNext(track); showSwipeActions = false } label: {
-                    Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
-                        .frame(width: 60, height: 52).background(.orange, in: RoundedRectangle(cornerRadius: 8))
-                }.labelStyle(.iconOnly).foregroundStyle(.white).buttonStyle(.plain)
-                Button { player.appendToQueue(track); showSwipeActions = false } label: {
-                    Label("Add to Queue", systemImage: "text.badge.plus")
-                        .frame(width: 60, height: 52).background(.blue, in: RoundedRectangle(cornerRadius: 8))
-                }.labelStyle(.iconOnly).foregroundStyle(.white).buttonStyle(.plain)
-                    .padding(.leading, 4).padding(.trailing, 8)
+            if revealedRight == true, !usesListSwipeActions, swipePreferences.swipeRight != .off {
+                revealedButton(swipePreferences.swipeRight).padding(.trailing, 8)
             }
             Button(action: action) {
                 HStack(spacing: 12) {
@@ -42,15 +35,18 @@ struct TrackRow: View {
                     else if downloads.downloadedIds.contains(track.id) { Image(systemName: "arrow.down.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Downloaded") }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
+            if revealedRight == false, !usesListSwipeActions, swipePreferences.swipeLeft != .off {
+                revealedButton(swipePreferences.swipeLeft).padding(.leading, 8)
+            }
         }
         .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { value in
             guard !usesListSwipeActions, abs(value.translation.width) > abs(value.translation.height), abs(value.translation.width) > 50 else { return }
-            withAnimation { showSwipeActions = value.translation.width > 0 }
+            let selected = value.translation.width > 0 ? swipePreferences.swipeRight : swipePreferences.swipeLeft
+            withAnimation { revealedRight = selected == .off ? nil : value.translation.width > 0 }
         })
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }.tint(.orange)
-            Button("Add to Queue", systemImage: "text.badge.plus") { player.appendToQueue(track) }.tint(.blue)
-        }
+        .modifier(TrackSwipeModifier(leading: swipePreferences.swipeRight,
+                                     trailing: usesListSwipeActions ? .off : swipePreferences.swipeLeft,
+                                     perform: perform))
         .contextMenu {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }
             Button("Add to Queue", systemImage: "text.badge.plus") { player.appendToQueue(track) }
@@ -81,10 +77,55 @@ struct TrackRow: View {
         }
     }
 
+    private func revealedButton(_ selected: SwipeAction) -> some View {
+        Button { perform(selected); withAnimation { revealedRight = nil } } label: {
+            Label(selected.title, systemImage: selected.symbol)
+                .frame(width: 60, height: 52).background(selected.color, in: RoundedRectangle(cornerRadius: 8))
+        }.labelStyle(.iconOnly).foregroundStyle(.white).buttonStyle(.plain)
+    }
+
+    private func perform(_ selected: SwipeAction) {
+        switch selected {
+        case .playNext: player.playNext(track)
+        case .addToQueue: player.appendToQueue(track)
+        case .toggleLike: player.toggleLike(track)
+        case .toggleDownload:
+            Task {
+                if downloads.downloadedIds.contains(track.id) { await downloads.delete(videoId: track.id) }
+                else { await downloads.download(track) }
+            }
+        case .off: break
+        }
+    }
+
     private var shareURL: URL? {
         var components = URLComponents(string: "https://music.youtube.com/watch")
         components?.queryItems = [URLQueryItem(name: "v", value: track.id)]
         return components?.url
+    }
+}
+
+private struct TrackSwipeModifier: ViewModifier {
+    let leading: SwipeAction
+    let trailing: SwipeAction
+    let perform: (SwipeAction) -> Void
+
+    func body(content: Content) -> some View {
+        trailingActions(leadingActions(content))
+    }
+
+    @ViewBuilder private func leadingActions<Content: View>(_ content: Content) -> some View {
+        if leading == .off { content }
+        else { content.swipeActions(edge: .leading) { swipeButton(leading) } }
+    }
+
+    @ViewBuilder private func trailingActions<Content: View>(_ content: Content) -> some View {
+        if trailing == .off { content }
+        else { content.swipeActions(edge: .trailing) { swipeButton(trailing) } }
+    }
+
+    private func swipeButton(_ action: SwipeAction) -> some View {
+        Button(action.title, systemImage: action.symbol) { perform(action) }.tint(action.color)
     }
 }
 
