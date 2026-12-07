@@ -30,7 +30,7 @@ struct LibraryView: View {
                     } else {
                         ForEach(downloads.downloads.indices, id: \.self) { index in
                             let tracks = downloads.downloads.map(\.track)
-                            TrackRow(track: tracks[index]) { player.play(tracks: tracks, startAt: index) }
+                            TrackRow(track: tracks[index], usesListSwipeActions: true) { player.play(tracks: tracks, startAt: index) }
                                 .swipeActions {
                                     Button("Remove", role: .destructive) { Task { await downloads.delete(videoId: tracks[index].id) } }
                                 }

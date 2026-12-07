@@ -45,8 +45,9 @@ final class DownloadManager {
     }
 
     func artworkURL(for track: FfiTrack) -> String? {
-        if let entry = downloads.first(where: { $0.track.id == track.id }) {
-            return entry.artworkPath.map { URL(fileURLWithPath: $0).absoluteString }
+        if let path = downloads.first(where: { $0.track.id == track.id })?.artworkPath,
+           FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path).absoluteString
         }
         return track.artworkURL
     }

@@ -10,6 +10,7 @@ struct NowPlayingView: View {
     @State private var scrubbing = false
     @State private var scrubTime = 0.0
     @State private var playlistSelection: PlaylistSelection?
+    @State private var palette = ArtworkPalette.fallback
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -25,7 +26,7 @@ struct NowPlayingView: View {
                                 Text(track.artistText).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
-                            Button { player.toggleLike() } label: { Image(systemName: player.liked ? "heart.fill" : "heart") }
+                            Button { haptic(); player.toggleLike() } label: { Image(systemName: player.liked ? "heart.fill" : "heart") }
                                 .accessibilityLabel(player.liked ? "Remove like" : "Like")
                         }
                         VStack(spacing: 0) {
@@ -43,10 +44,10 @@ struct NowPlayingView: View {
                         HStack(spacing: 30) {
                             Button { player.toggleShuffle() } label: { Image(systemName: "shuffle").foregroundStyle(player.isShuffle ? Color.accentColor : .primary) }
                                 .accessibilityLabel("Shuffle")
-                            Button { player.previous() } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("Previous")
-                            Button { player.togglePlayback() } label: { Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 60)) }
+                            Button { haptic(); player.previous() } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("Previous")
+                            Button { haptic(); player.togglePlayback() } label: { Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 60)) }
                                 .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-                            Button { player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("Next")
+                            Button { haptic(); player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("Next")
                             Button { player.cycleRepeat() } label: {
                                 Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                                     .foregroundStyle(player.repeatMode == .off ? .primary : Color.accentColor)
@@ -60,6 +61,7 @@ struct NowPlayingView: View {
                             if downloads.activeDownloads.contains(track.id) { ProgressView().frame(width: 44, height: 44) }
                             else {
                                 Button {
+                                    haptic()
                                     Task {
                                         if downloads.downloadedIds.contains(track.id) { await downloads.delete(videoId: track.id) }
                                         else { await downloads.download(track) }
@@ -67,6 +69,7 @@ struct NowPlayingView: View {
                                 } label: { Image(systemName: downloads.downloadedIds.contains(track.id) ? "arrow.down.circle.fill" : "arrow.down.circle").font(.title2).frame(width: 44, height: 44) }
                                     .accessibilityLabel(downloads.downloadedIds.contains(track.id) ? "Remove Download" : "Download")
                             }
+                            sleepTimerMenu
                         }
                         Picker("Details", selection: $section) {
                             Text("Up Next").tag(0)
@@ -77,6 +80,11 @@ struct NowPlayingView: View {
                     }.padding()
                 }
             }
+            .background {
+                LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .blur(radius: 70).overlay(.black.opacity(0.65)).ignoresSafeArea()
+            }
+            .preferredColorScheme(.dark)
             .navigationTitle("Now Playing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
@@ -85,7 +93,34 @@ struct NowPlayingView: View {
             }
             .onChange(of: player.playbackID) { _, _ in scrubbing = false }
             .sheet(item: $playlistSelection) { selection in AddToPlaylistSheet(track: selection.track) }
+            .task(id: player.currentTrack.map { downloads.artworkURL(for: $0) }) {
+                let address = player.currentTrack.flatMap { downloads.artworkURL(for: $0) }
+                guard let address, let url = URL(string: address) else { palette = ArtworkPalette.fallback; return }
+                let data: Data?
+                if url.isFileURL { data = try? Data(contentsOf: url) }
+                else { data = try? await URLSession.shared.data(from: url).0 }
+                guard !Task.isCancelled else { return }
+                let colors = data.flatMap(UIImage.init(data:)).map(ArtworkPalette.colors) ?? ArtworkPalette.fallback
+                withAnimation(.easeInOut(duration: 1)) { palette = colors }
+            }
         }
+    }
+    private func haptic() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+
+    private var sleepTimerMenu: some View {
+        Menu {
+            Button("Off") { player.setSleepTimer(.off) }
+            Button("15 min") { player.setSleepTimer(.minutes(15)) }
+            Button("30 min") { player.setSleepTimer(.minutes(30)) }
+            Button("60 min") { player.setSleepTimer(.minutes(60)) }
+            Button("End of Track") { player.setSleepTimer(.endOfTrack) }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: player.sleepTimer == .off ? "moon" : "moon.fill").font(.title2)
+                if case .minutes = player.sleepTimer { Text(formatTime(ceil(player.sleepRemaining))).font(.caption2.monospacedDigit()) }
+                else if player.sleepTimer == .endOfTrack { Text("End of Track").font(.caption2) }
+            }.frame(minWidth: 44, minHeight: 44)
+        }.accessibilityLabel("Sleep Timer")
     }
     private var repeatLabel: String {
         switch player.repeatMode { case .off: return "Off"; case .all: return "All"; case .one: return "One" }
@@ -108,11 +143,30 @@ struct NowPlayingView: View {
                 Button("Try Again") { player.requestLyrics() }
             } else if let lyrics = player.lyrics, !lyrics.lines.isEmpty {
                 if lyrics.sync == .none { Text("Lyrics are not synced").font(.caption).foregroundStyle(.secondary) }
-                ForEach(lyrics.lines.indices, id: \.self) { index in
-                    Text(lyrics.lines[index].text.isEmpty && lyrics.lines[index].instrumental ? "♪" : lyrics.lines[index].text)
-                        .font(.headline)
-                        .foregroundStyle(player.activeLyricIndex == index ? Color.primary : Color.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            ForEach(lyrics.lines.indices, id: \.self) { index in
+                                let line = lyrics.lines[index]
+                                let active = player.activeLyricIndex == index
+                                let text = line.text.isEmpty && line.instrumental ? "♪" : line.text
+                                if lyrics.sync == .none {
+                                    Text(text).font(.body).frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    Button { player.seek(to: Double(line.startMs) / 1000) } label: {
+                                        Text(text).font(active ? .title3.bold() : .body)
+                                            .foregroundStyle(active ? Color.white : Color.white.opacity(0.55))
+                                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                    }.buttonStyle(.plain).id(index)
+                                }
+                            }
+                        }.padding(.vertical, lyrics.sync == .none ? 0 : 160)
+                    }
+                    .frame(height: 360)
+                    .onAppear { if let index = player.activeLyricIndex { proxy.scrollTo(index, anchor: .center) } }
+                    .onChange(of: player.activeLyricIndex) { _, index in
+                        if let index { withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(index, anchor: .center) } }
+                    }
                 }
             } else { Text("Lyrics are unavailable").foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .leading)
