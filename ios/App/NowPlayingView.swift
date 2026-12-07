@@ -10,6 +10,7 @@ struct NowPlayingView: View {
     @State private var scrubbing = false
     @State private var scrubTime = 0.0
     @State private var playlistSelection: PlaylistSelection?
+    @State private var showActions = false
     @State private var palette = ArtworkPalette.fallback
     var body: some View {
         NavigationStack {
@@ -105,12 +106,16 @@ struct NowPlayingView: View {
             .preferredColorScheme(.dark)
             .navigationTitle("Now Playing")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) { Button("More", systemImage: "ellipsis.circle") { showActions = true } }
+            }
             .task(id: "\(section)-\(player.playbackID)") {
                 if section == 1 { player.requestLyrics() }
             }
             .onChange(of: player.playbackID) { _, _ in scrubbing = false }
             .sheet(item: $playlistSelection) { selection in AddToPlaylistSheet(track: selection.track) }
+            .sheet(isPresented: $showActions) { PlayerActionSheet() }
             .task(id: player.currentTrack.map { downloads.artworkURL(for: $0) }) {
                 let address = player.currentTrack.flatMap { downloads.artworkURL(for: $0) }
                 guard let address, let url = URL(string: address) else { palette = ArtworkPalette.fallback; return }

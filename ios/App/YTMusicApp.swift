@@ -77,6 +77,7 @@ struct YTMusicApp: App {
                 .environment(state.player)
                 .environment(state.downloads)
                 .environment(swipePreferences)
+                .onAppear { ScreenAwakePreference.apply() }
                 .task { await state.refreshAccount() }
                 .task { await state.downloads.load() }
         }
