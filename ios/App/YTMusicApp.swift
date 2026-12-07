@@ -4,6 +4,7 @@ import WebKit
 
 @MainActor @Observable
 final class AppState {
+    static let shared = AppState()
     let service: YtmService
     let player: PlayerManager
     let downloads: DownloadManager
@@ -65,7 +66,7 @@ final class AppState {
 
 @main
 struct YTMusicApp: App {
-    @State private var state = AppState()
+    @State private var state = AppState.shared
     var body: some Scene {
         WindowGroup {
             RootTabView()

@@ -10,6 +10,7 @@ final class PlayerManager {
 
     let service: YtmService
     private let player = AVPlayer()
+    private let liveActivity = LiveActivityController()
     private var timeObserver: Any?
     private var observers: [NSObjectProtocol] = []
     private var loadTask: Task<Void, Never>?
@@ -22,6 +23,7 @@ final class PlayerManager {
     private var streamURL: String?
     private var resumeAfterInterruption = false
     private var wantsPlayback = false
+    private var offlineQueue = false
     private var itemObservation: NSKeyValueObservation?
     private var recoveryAttempted = false
     private var resolving = false
@@ -120,10 +122,12 @@ final class PlayerManager {
         })
         restorePlaybackState()
         configureRemoteCommands()
+        liveActivity.sync(track: nil, isPlaying: false, elapsed: 0, duration: 0, service: service)
     }
 
-    func play(tracks: [FfiTrack], startAt: Int = 0) {
+    func play(tracks: [FfiTrack], startAt: Int = 0, offlineOnly: Bool = false) {
         guard tracks.indices.contains(startAt) else { return }
+        offlineQueue = offlineOnly
         queue = tracks
         currentIndex = startAt
         if isShuffle { shuffleUpcoming() }
@@ -143,7 +147,7 @@ final class PlayerManager {
         guard currentTrack != nil else { return }
         if currentIndex + 1 < queue.count { currentIndex += 1; loadCurrent() }
         else if repeatMode == .all && !queue.isEmpty { currentIndex = 0; loadCurrent() }
-        else if autoplay { fetchRadio() }
+        else if autoplay && !offlineQueue { fetchRadio() }
         else { pause() }
     }
 
@@ -283,8 +287,9 @@ final class PlayerManager {
         resolving = true
         loadTask = Task { [self] in
             do {
-                let saved = fallback ? nil : try? await service.downloadedTrack(videoId: track.id)
+                let saved = fallback && !offlineQueue ? nil : try? await service.downloadedTrack(videoId: track.id)
                 let local = saved.flatMap { FileManager.default.fileExists(atPath: $0.filePath) ? $0 : nil }
+                if offlineQueue && local == nil { throw NSError(domain: "YTMusic", code: 1, userInfo: [NSLocalizedDescriptionKey: "The downloaded file is unavailable."]) }
                 let stream: FfiPlaybackStream?
                 if local != nil {
                     if let cached { Task.detached { [service] in try? await service.releaseStream(url: cached.url) } }
@@ -494,6 +499,7 @@ final class PlayerManager {
     }
 
     private func updateNowPlaying() {
+        liveActivity.sync(track: currentTrack, isPlaying: isPlaying, elapsed: currentTime, duration: duration, service: service, offlineOnly: offlineQueue)
         guard let track = currentTrack else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
         var info: [String: Any] = [MPMediaItemPropertyTitle: track.title,
                                    MPMediaItemPropertyArtist: track.artists.map(\.name).joined(separator: ", "),
