@@ -5,7 +5,8 @@ import UIKit
 
 @MainActor @Observable
 final class PlayerManager {
-    enum RepeatMode { case off, all, one }
+    enum RepeatMode: String, Codable { case off, all, one }
+    enum SleepTimer: Equatable { case off, minutes(Int), endOfTrack }
 
     let service: YtmService
     private let player = AVPlayer()
@@ -25,6 +26,14 @@ final class PlayerManager {
     private var recoveryAttempted = false
     private var resolving = false
     private var pendingSeek: UUID?
+    private var saveTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
+    private var prefetchToken = UUID()
+    private var prefetchID: String?
+    private var prefetchedStream: FfiPlaybackStream?
+    private var sleepTask: Task<Void, Never>?
+    private var sleepDeadline: Date?
+    private var lastPositionSave = Date()
 
     private(set) var queue: [FfiTrack] = []
     private(set) var currentIndex = 0
@@ -38,6 +47,8 @@ final class PlayerManager {
     private(set) var lyricsLoading = false
     private(set) var lyricsError: String?
     private(set) var liked = false
+    private(set) var sleepTimer: SleepTimer = .off
+    private(set) var sleepRemaining: TimeInterval = 0
     var errorMessage: String?
 
     var currentTrack: FfiTrack? { queue.indices.contains(currentIndex) ? queue[currentIndex] : nil }
@@ -57,6 +68,10 @@ final class PlayerManager {
                 self.currentTime = time.seconds.isFinite ? max(0, time.seconds) : 0
                 let seconds = self.player.currentItem?.duration.seconds ?? 0
                 if seconds.isFinite && seconds > 0 { self.duration = seconds }
+                if self.isPlaying {
+                    self.prefetchNextIfNeeded()
+                    if Date().timeIntervalSince(self.lastPositionSave) >= 15 { self.savePlaybackState() }
+                }
                 self.updateNowPlaying()
             }
         }
@@ -97,6 +112,13 @@ final class PlayerManager {
                 if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
             }
         })
+        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.savePlaybackState() }
+        })
+        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.updateSleepTimer() }
+        })
+        restorePlaybackState()
         configureRemoteCommands()
     }
 
@@ -109,10 +131,12 @@ final class PlayerManager {
     }
 
     func playNext(_ track: FfiTrack) {
-        if queue.isEmpty { play(tracks: [track]) } else { queue.insert(track, at: min(currentIndex + 1, queue.count)) }
+        if queue.isEmpty { play(tracks: [track]) } else {
+            queue.insert(track, at: min(currentIndex + 1, queue.count)); invalidatePrefetch(); scheduleSave()
+        }
     }
     func appendToQueue(_ track: FfiTrack) {
-        if queue.isEmpty { play(tracks: [track]) } else { queue.append(track) }
+        if queue.isEmpty { play(tracks: [track]) } else { queue.append(track); scheduleSave() }
     }
 
     func next() {
@@ -126,8 +150,12 @@ final class PlayerManager {
     func previous() {
         guard currentTrack != nil else { return }
         if currentTime > 3 { seek(to: 0) }
-        else if currentIndex > 0 { currentIndex -= 1; loadCurrent() }
-        else { seek(to: 0) }
+        else { previousTrack() }
+    }
+
+    func previousTrack() {
+        guard currentTrack != nil else { return }
+        if currentIndex > 0 { currentIndex -= 1; loadCurrent() } else { seek(to: 0) }
     }
 
     func seek(to seconds: Double) {
@@ -147,11 +175,13 @@ final class PlayerManager {
             }
         } else { pendingSeek = nil }
         updateNowPlaying()
+        scheduleSave()
     }
 
     func toggleShuffle() {
         isShuffle.toggle()
         if isShuffle { shuffleUpcoming() }
+        invalidatePrefetch(); scheduleSave()
     }
 
     private func shuffleUpcoming() {
@@ -162,15 +192,16 @@ final class PlayerManager {
 
     func cycleRepeat() {
         switch repeatMode { case .off: repeatMode = .all; case .all: repeatMode = .one; case .one: repeatMode = .off }
+        scheduleSave()
     }
 
     func togglePlayback() { isPlaying ? pause() : resume() }
-    func pause() { wantsPlayback = false; player.pause(); isPlaying = false; updateNowPlaying() }
+    func pause() { wantsPlayback = false; player.pause(); isPlaying = false; updateNowPlaying(); scheduleSave() }
     func resume() {
         wantsPlayback = true
         isPlaying = true
         guard player.currentItem != nil else {
-            if loadTask == nil, currentTrack != nil { loadCurrent() } else { updateNowPlaying() }
+            if loadTask == nil, currentTrack != nil { loadCurrent(position: currentTime) } else { updateNowPlaying() }
             return
         }
         if let item = player.currentItem, item.status == .failed { recover(item: item, message: item.error?.localizedDescription ?? "Playback failed."); return }
@@ -184,6 +215,7 @@ final class PlayerManager {
         generation = UUID(); loadTask = nil; radioTask = nil; itemObservation = nil; resolving = false; pendingSeek = nil
         pause(); player.replaceCurrentItem(with: nil); releaseStream()
         queue = []; currentIndex = 0; currentTime = 0; duration = 0; lyrics = nil
+        invalidatePrefetch(); setSleepTimer(.off); savePlaybackState()
         updateNowPlaying()
     }
 
@@ -217,18 +249,22 @@ final class PlayerManager {
         }
     }
 
-    private func loadCurrent() {
+    private func loadCurrent(position: Double = 0) {
         guard let track = currentTrack else { return }
+        let cached = prefetchID == track.id ? prefetchedStream : nil
+        if cached != nil { prefetchedStream = nil }
+        invalidatePrefetch()
         loadTask?.cancel(); lyricsTask?.cancel(); artworkTask?.cancel(); radioTask?.cancel(); stallTask?.cancel()
         player.currentItem?.cancelPendingSeeks()
         radioTask = nil; itemObservation = nil; pendingSeek = nil
         generation = UUID()
         let token = generation
         player.pause(); player.replaceCurrentItem(with: nil); releaseStream()
-        wantsPlayback = true; isPlaying = true; currentTime = 0; duration = Double(track.duration ?? 0); recoveryAttempted = false
+        wantsPlayback = true; isPlaying = true; currentTime = position; duration = Double(track.duration ?? 0); recoveryAttempted = false
         lyrics = nil; lyricsLoading = false; lyricsError = nil; liked = false; artwork = nil; errorMessage = nil
         updateNowPlaying()
-        resolve(track: track, token: token, fallback: false)
+        scheduleSave()
+        resolve(track: track, token: token, fallback: false, cached: cached)
     }
 
     private func recover(item: AVPlayerItem, message: String) {
@@ -242,7 +278,7 @@ final class PlayerManager {
         resolve(track: track, token: generation, fallback: true)
     }
 
-    private func resolve(track: FfiTrack, token: UUID, fallback: Bool) {
+    private func resolve(track: FfiTrack, token: UUID, fallback: Bool, cached: FfiPlaybackStream? = nil) {
         loadTask?.cancel()
         resolving = true
         loadTask = Task { [self] in
@@ -250,7 +286,10 @@ final class PlayerManager {
                 let saved = fallback ? nil : try? await service.downloadedTrack(videoId: track.id)
                 let local = saved.flatMap { FileManager.default.fileExists(atPath: $0.filePath) ? $0 : nil }
                 let stream: FfiPlaybackStream?
-                if local != nil { stream = nil }
+                if local != nil {
+                    if let cached { Task.detached { [service] in try? await service.releaseStream(url: cached.url) } }
+                    stream = nil
+                } else if let cached { stream = cached }
                 else { stream = try await (fallback ? service.resolveStreamFallback(videoId: track.id) : service.resolveStream(videoId: track.id)) }
                 guard !Task.isCancelled, token == generation else {
                     if let stream { Task.detached { [service] in try? await service.releaseStream(url: stream.url) } }
@@ -287,8 +326,8 @@ final class PlayerManager {
                 player.replaceCurrentItem(with: item)
                 let position = currentTime
                 resolving = false
-                if wantsPlayback { resume() } else { updateNowPlaying() }
                 if position > 0 { seek(to: position) }
+                if wantsPlayback { resume() } else { updateNowPlaying() }
             } catch { if !Task.isCancelled && token == generation { loadTask = nil; resolving = false; pause(); errorMessage = error.localizedDescription + " Try playing the track again." } }
         }
     }
@@ -310,7 +349,113 @@ final class PlayerManager {
         Task.detached { [service] in try? await service.releaseStream(url: url) }
     }
 
+    private func restorePlaybackState() {
+        guard let state = PlaybackState.load() else { return }
+        let tracks = state.tracks
+        guard tracks.indices.contains(state.currentIndex), state.currentTime.isFinite, state.currentTime >= 0 else { return }
+        queue = tracks; currentIndex = state.currentIndex; currentTime = state.currentTime
+        duration = Double(tracks[currentIndex].duration ?? 0)
+        isShuffle = state.shuffle; repeatMode = state.repeatMode
+        updateNowPlaying()
+    }
+
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            self?.savePlaybackState()
+        }
+    }
+
+    private func savePlaybackState() {
+        saveTask?.cancel(); saveTask = nil
+        lastPositionSave = Date()
+        let state = PlaybackState(queue: queue, currentIndex: currentIndex, currentTime: currentTime,
+                                  shuffle: isShuffle, repeatMode: repeatMode)
+        do { try state.save() } catch { NSLog("Unable to save playback state: %@", error.localizedDescription) }
+    }
+
+    private func invalidatePrefetch() {
+        prefetchToken = UUID(); prefetchTask?.cancel(); prefetchTask = nil; prefetchID = nil
+        if let stream = prefetchedStream {
+            prefetchedStream = nil
+            Task.detached { [service] in try? await service.releaseStream(url: stream.url) }
+        }
+    }
+
+    private func prefetchNextIfNeeded() {
+        let index = currentIndex + 1
+        guard queue.indices.contains(index), currentTime >= 10 || (duration > 0 && duration - currentTime <= 20),
+              prefetchID != queue[index].id else { return }
+        invalidatePrefetch()
+        let track = queue[index]
+        let token = prefetchToken
+        prefetchID = track.id
+        prefetchTask = Task { [service] in
+            let downloaded = try? await service.downloadedTrack(videoId: track.id)
+            guard !Task.isCancelled, token == prefetchToken else { return }
+            if let downloaded, FileManager.default.fileExists(atPath: downloaded.filePath) { return }
+            guard let stream = try? await service.resolveStream(videoId: track.id) else { return }
+            guard !Task.isCancelled, token == prefetchToken else {
+                try? await service.releaseStream(url: stream.url); return
+            }
+            guard let url = URL(string: stream.url), url.host == "127.0.0.1" || url.host == "localhost" else {
+                try? await service.releaseStream(url: stream.url); return
+            }
+            prefetchedStream = stream
+            // A small range GET starts the proxy's eager buffer without downloading the response twice.
+            var request = URLRequest(url: url)
+            request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+            _ = try? await URLSession.shared.data(for: request)
+        }
+    }
+
+    func setSleepTimer(_ selection: SleepTimer) {
+        sleepTask?.cancel(); sleepTask = nil; sleepDeadline = nil
+        sleepTimer = selection; sleepRemaining = 0
+        guard case .minutes(let minutes) = selection, minutes > 0 else { return }
+        sleepDeadline = Date().addingTimeInterval(Double(minutes) * 60)
+        updateSleepTimer()
+        sleepTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self else { return }
+                self.updateSleepTimer()
+            }
+        }
+    }
+
+    private func updateSleepTimer() {
+        guard let sleepDeadline else { return }
+        sleepRemaining = max(0, sleepDeadline.timeIntervalSinceNow)
+        if sleepRemaining <= 0 { finishSleepTimer() }
+    }
+
+    private func finishSleepTimer() {
+        setSleepTimer(.off)
+        radioTask?.cancel(); radioTask = nil
+        pause()
+    }
+
+    func startRadio(from track: FfiTrack) {
+        radioTask?.cancel()
+        let token = generation
+        radioTask = Task {
+            do {
+                let tracks = try await service.radio(videoId: track.id)
+                guard !Task.isCancelled, token == generation else { return }
+                radioTask = nil
+                let rest = tracks.filter { $0.id != track.id }
+                play(tracks: [track] + rest)
+            } catch {
+                guard !Task.isCancelled, token == generation else { return }
+                radioTask = nil; errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func itemEnded() {
+        if sleepTimer == .endOfTrack { finishSleepTimer(); return }
         if repeatMode == .one { seek(to: 0); resume() } else { next() }
     }
 

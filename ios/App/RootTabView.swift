@@ -52,11 +52,19 @@ struct MiniPlayerBar: View {
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Button { player.togglePlayback() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+            Button { UIImpactFeedbackGenerator(style: .light).impactOccurred(); player.togglePlayback() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
                 .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-            Button { player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("Next")
+            Button { UIImpactFeedbackGenerator(style: .light).impactOccurred(); player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("Next")
         }
         .padding(.horizontal).padding(.vertical, 8)
         .background(.regularMaterial)
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { value in
+            let x = value.translation.width, y = value.translation.height
+            if abs(x) > abs(y), abs(x) > 50 {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if x < 0 { player.next() } else { player.previousTrack() }
+            } else if y < -40, abs(y) > abs(x) { open() }
+        })
     }
 }
